@@ -31,7 +31,7 @@ jobs:
       # Nix ignores the flake's nixConfig, which names the nix.moq.dev cache,
       # unless told to accept it. The flake is this checkout, which this job
       # already runs as code.
-      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
         with:
           extra_nix_config: |
             accept-flake-config = true
@@ -44,7 +44,7 @@ jobs:
       # whether the job writes (only a schedule on main), and puts mbx's Cargo shim on PATH. The
       # dev shell's shellHook puts the shim back ahead of its own Cargo. It comes after the
       # steps that only fetch, so they never see the key.
-      - uses: kixel-ai/quest/.github/actions/setup-mbx@0f88dc008a135ac011bcf2f5a114b9e571113140 # v0.39.20
+      - uses: kixel-ai/quest/.github/actions/setup-mbx@30239851d8b882026a69ec22d2e0c68ed79b5d22 # v0.39.22
         with:
           auth: oidc
 
@@ -71,7 +71,7 @@ jobs:
           fetch-depth: 0
           filter: blob:none
 
-      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
         with:
           extra_nix_config: |
             accept-flake-config = true
@@ -80,7 +80,7 @@ jobs:
       # Trades the job's OIDC token for a key to Kixel Quest's shared mbx cache, which decides
       # whether the job writes (only a schedule on main), and puts mbx's Cargo shim on PATH. The
       # dev shell's shellHook puts the shim back ahead of its own Cargo.
-      - uses: kixel-ai/quest/.github/actions/setup-mbx@0f88dc008a135ac011bcf2f5a114b9e571113140 # v0.39.20
+      - uses: kixel-ai/quest/.github/actions/setup-mbx@30239851d8b882026a69ec22d2e0c68ed79b5d22 # v0.39.22
         with:
           auth: oidc
 
@@ -107,7 +107,7 @@ jobs:
           fetch-depth: 0
           filter: blob:none
 
-      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
         with:
           extra_nix_config: |
             accept-flake-config = true
@@ -119,7 +119,7 @@ jobs:
       # Trades the job's OIDC token for a key to Kixel Quest's shared mbx cache, which decides
       # whether the job writes (only a schedule on main), and puts mbx's Cargo shim on PATH. The
       # dev shell's shellHook puts the shim back ahead of its own Cargo.
-      - uses: kixel-ai/quest/.github/actions/setup-mbx@0f88dc008a135ac011bcf2f5a114b9e571113140 # v0.39.20
+      - uses: kixel-ai/quest/.github/actions/setup-mbx@30239851d8b882026a69ec22d2e0c68ed79b5d22 # v0.39.22
         with:
           auth: oidc
 
@@ -147,14 +147,14 @@ jobs:
           fetch-depth: 0
           filter: blob:none
 
-      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
         with:
           extra_nix_config: |
             accept-flake-config = true
             max-jobs = auto
 
       # Kixel Quest's shared mbx cache, as in the V4L2 job.
-      - uses: kixel-ai/quest/.github/actions/setup-mbx@0f88dc008a135ac011bcf2f5a114b9e571113140 # v0.39.20
+      - uses: kixel-ai/quest/.github/actions/setup-mbx@30239851d8b882026a69ec22d2e0c68ed79b5d22 # v0.39.22
         with:
           auth: oidc
 
@@ -179,7 +179,7 @@ jobs:
           fetch-depth: 0
           filter: blob:none
 
-      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
         with:
           extra_nix_config: |
             accept-flake-config = true
@@ -188,7 +188,7 @@ jobs:
       # Trades the job's OIDC token for a key to Kixel Quest's shared mbx cache, which decides
       # whether the job writes (only a schedule on main), and puts mbx's Cargo shim on PATH. The
       # dev shell's shellHook puts the shim back ahead of its own Cargo.
-      - uses: kixel-ai/quest/.github/actions/setup-mbx@0f88dc008a135ac011bcf2f5a114b9e571113140 # v0.39.20
+      - uses: kixel-ai/quest/.github/actions/setup-mbx@30239851d8b882026a69ec22d2e0c68ed79b5d22 # v0.39.22
         with:
           auth: oidc
 
@@ -213,7 +213,7 @@ jobs:
           fetch-depth: 0
           filter: blob:none
 
-      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
         if: runner.environment != 'self-hosted'
         with:
           extra_nix_config: |
@@ -234,12 +234,12 @@ jobs:
             inputs-v2-${{ runner.os }}-
             inputs-${{ runner.os }}-
 
-      - uses: kixel-ai/quest/.github/actions/setup-mbx@0f88dc008a135ac011bcf2f5a114b9e571113140 # v0.39.20
+      - uses: kixel-ai/quest/.github/actions/setup-mbx@30239851d8b882026a69ec22d2e0c68ed79b5d22 # v0.39.22
         if: runner.environment != 'self-hosted'
         with:
           auth: oidc
 
-      - uses: jdx/mr-boxington-action@3f106fb3da31d787c9c05b5b3fdb3f9b4ffca0b6 # v1.10.0
+      - uses: jdx/mr-boxington-action@b150db08a5c8bee93ac1dd6a04088a542b425718 # v1.10.1
         if: runner.environment == 'self-hosted'
         id: mbx
         with:
@@ -326,7 +326,7 @@ jobs:
           fi
           echo "sha=$base" >> "$GITHUB_OUTPUT"
 
-      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
         with:
           extra_nix_config: |
             accept-flake-config = true
@@ -384,7 +384,7 @@ jobs:
       # whether the job writes (only a schedule on main), and puts mbx's Cargo shim on PATH. The
       # dev shell's shellHook puts the shim back ahead of its own Cargo. It comes after the
       # steps that only fetch, so they never see the key.
-      - uses: kixel-ai/quest/.github/actions/setup-mbx@0f88dc008a135ac011bcf2f5a114b9e571113140 # v0.39.20
+      - uses: kixel-ai/quest/.github/actions/setup-mbx@30239851d8b882026a69ec22d2e0c68ed79b5d22 # v0.39.22
         with:
           auth: oidc
 
@@ -482,7 +482,7 @@ jobs:
           chmod +x "$RUNNER_TEMP/shims/unzip"
           echo "$RUNNER_TEMP/shims" >> "$GITHUB_PATH"
 
-      - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
+      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         with:
           tool: just@1.59.0,cargo-shear@1.14.1,cargo-sort@2.1.5
 
@@ -549,7 +549,7 @@ jobs:
         run: bash .github/inputs-cache.sh cleanup "$KEY"
 
       # Kixel Quest's shared mbx cache, as on the Linux jobs.
-      - uses: kixel-ai/quest/.github/actions/setup-mbx@0f88dc008a135ac011bcf2f5a114b9e571113140 # v0.39.20
+      - uses: kixel-ai/quest/.github/actions/setup-mbx@30239851d8b882026a69ec22d2e0c68ed79b5d22 # v0.39.22
         with:
           auth: oidc
 

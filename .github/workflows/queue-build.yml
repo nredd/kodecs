@@ -81,7 +81,7 @@ jobs:
       # (kixel-ai/dotfiles' ci-slot/), so CI shares the public mbx cache across
       # hosts and with moq-dev/moq's queue; `local` would blank MBX_REMOTE_URL
       # and keep each runner on its own store.
-      - uses: jdx/mr-boxington-action@3f106fb3da31d787c9c05b5b3fdb3f9b4ffca0b6 # v1.10.0
+      - uses: jdx/mr-boxington-action@b150db08a5c8bee93ac1dd6a04088a542b425718 # v1.10.1
         id: mbx
         with:
           backend: remote
