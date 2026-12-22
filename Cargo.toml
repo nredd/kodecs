@@ -1,44 +1,12 @@
 [workspace]
-# Each crate lives in a directory of its own name.
-members = [
-    "kodecs-alsa",
-    "kodecs-h264",
-    "kodecs-h264-harness",
-    "kodecs-h264-reference",
-    "kodecs-h265",
-    "kodecs-mpegts",
-    "kodecs-nvenc",
-    "kodecs-opus",
-    "kodecs-opus-harness",
-    "kodecs-pipewire",
-    "kodecs-rtmp",
-    "kodecs-srt",
-    "kodecs-v4l",
-    "kodecs-vaapi",
-]
-# What `just ci` builds and tests: every member but kodecs-h264-reference, which loads OpenH264 and
-# binds libavcodec, so the merge queue only lints it on Linux; `just reference` tests it.
-default-members = [
-    "kodecs-alsa",
-    "kodecs-h264",
-    "kodecs-h264-harness",
-    "kodecs-h265",
-    "kodecs-mpegts",
-    "kodecs-nvenc",
-    "kodecs-opus",
-    "kodecs-opus-harness",
-    "kodecs-pipewire",
-    "kodecs-rtmp",
-    "kodecs-srt",
-    "kodecs-v4l",
-    "kodecs-vaapi",
-]
+# H.265 remains temporarily while the VA-API encoder is being stripped.
+members = ["kodecs-h264", "kodecs-h265", "kodecs-vaapi"]
 resolver = "3"
 
 [workspace.package]
 edition = "2024"
 license = "MIT OR Apache-2.0"
-repository = "https://github.com/moq-dev/kodecs"
+repository = "https://github.com/nredd/kodecs"
 # The library floor moq-dev/moq's crates promise, so depending on a kodecs crate never raises theirs.
 rust-version = "1.91"
 
@@ -51,21 +19,6 @@ allow_attributes_without_reason = "warn"
 # cargo-fuzz builds with `--cfg fuzzing`.
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(fuzzing)", "cfg(verus_keep_ghost)"] }
 
-# kodecs-h264-harness inflates over a gigabyte of conformance streams in every `just test`, and
-# kodecs-h264-reference checks every picture OpenH264 and FFmpeg decode from them.
-# kodecs-opus-harness decodes minutes of RFC 8251 test vectors through kodecs-opus,
-# which runs tens of times slower unoptimized. kodecs-srt's and kodecs-rtmp's `klaw` model checks
-# step their state machines through every reachable state and replay their sessions through every
-# bounded history, five to six times faster optimized (which optimizes every dev build of
-# kodecs-rtmp, its unit tests included). kodecs-vaapi's `klaw` history models spend their time in
-# its unoptimized DPBs, which they replay in about two seconds.
 [profile.dev.package]
-crc32fast.opt-level = 3
 klaw.opt-level = 3
-kodecs-h264-harness.opt-level = 3
-kodecs-h264-reference.opt-level = 3
 kodecs-h264.opt-level = 3
-kodecs-opus.opt-level = 1
-kodecs-rtmp.opt-level = 3
-kodecs-srt.opt-level = 3
-zlib-rs.opt-level = 3
