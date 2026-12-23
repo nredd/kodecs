@@ -1,12 +1,6 @@
 # kodecs-vaapi
 
-> **⚠️ AI GENERATED.** This crate was written by an AI agent (Claude), using the
-> repositories below as references. How closely individual files track upstream
-> varies, so treat the whole thing as derived work and review before relying on
-> it. The encoder and the decoder have both been checked against ffmpeg's
-> software codecs on Intel hardware (see below).
-
-A small, self-contained **VA-API H.264 / H.265 codec and AV1 encoder** for Linux (Intel / AMD),
+A small, self-contained **VA-API H.264 hardware encoder** for Linux (Intel / AMD),
 derived from
 [discord/cros-libva @ discord-0.0.13](https://github.com/discord/cros-libva/tree/discord-0.0.13)
 and
@@ -15,142 +9,48 @@ and
 [cros-libva](https://github.com/chromeos/cros-libva) and
 [cros-codecs](https://github.com/chromeos/cros-codecs), respectively.
 
-`moq-video` uses this crate for its VA-API backend. See the [migration guide](MIGRATE.md)
-when upgrading from [`moq-vaapi`](https://github.com/moq-dev/vaapi).
+## Scope
 
-## What it does
+This fork retains only the low-latency H.264 encode path (tightly-packed NV12 in,
+Annex-B H.264 out, IPPP with one reference frame). H.265, AV1, decode, DMA-BUF,
+VPP, surface pooling, and fuzzing harnesses have been removed along with their
+unused `libva` symbols.
 
-- **AV1 Main profile encode** produces 8-bit 4:2:0 OBUs, with a sequence
-  header at each keyframe and one reference for low-delay inter frames.
-  A single tile can be up to 4096 pixels wide and cover 4096 × 2304 pixels
-  in area, including superblock padding. Portrait frames can exceed 2304
-  rows. Use `encode::probe`, `Limits::visible_alignment` and `Limits::check`
-  to check the driver’s requirements (64 × 16 on the Radeon 890M).
-  The initial level and tier stay fixed across bitrate changes. To stay
-  within the signaled level, respect its bitrate limit or reopen the encoder.
-  AV1 decoding is unsupported.
-- **H.264 and H.265 encode** over VA-API: an Annex-B elementary stream out
-  (packed parameter sets, low-latency IPPP, the color space labelled in the VUI).
-  The encoder uses VBR with the configured bitrate as its peak on Intel iHD when
-  available. H.264 targets 90% of that peak and H.265 targets 100%. Other drivers
-  use CBR. The bitrate can change between frames. H.265 is Main
-  profile with its VPS, SPS, PPS, and slice headers written here, its coding
-  tools following what the driver reports, and its coded size following the
-  driver's surface alignment, so the crop holds on radeonsi, which rewrites the
-  SPS at that alignment. Three inputs:
-  tightly-packed NV12 from the CPU, an NV12 DMA-BUF at the encoder's size
-  encoded in place, and any other importable DMA-BUF (packed RGB, YUYV, NV12
-  at another size or in another color space) converted and scaled into the
-  encoder's surface on the GPU. NV12 and BGRX input are tested; the other
-  formats go through the same video processor call untested.
-  Checked on Intel Meteor Lake (iHD 26.1.5) by decoding with ffmpeg: luma
-  above 35 dB PSNR against the source, and RGB converted to BT.601 and BT.709
-  to within a few code values. Run these tests for both codecs with
-  `just vaapi`, which runs them on each Intel and AMD render node in turn. Both codecs pass them on Intel
-  Arrow Lake (iHD 26.3.5) and AMD Radeon RX 9070 (radeonsi, Mesa 26.2.5),
-  where the test checks that the settled rate stays at most 25% above target
-  before and after a change from 2 Mbps to 250 kbps.
-  AV1 hardware tests on desktop pass 39/39 on the AMD Radeon RX 9070
-  (`radeonsi`, `/dev/dri/renderD129`) with the default qindex range `32..=255`.
-  Intel Arrow Lake (`iHD`, `/dev/dri/renderD128`) passes 38/39, with all AV1
-  tests passing; the one failure is the pre-existing H.265 low-QP test tracked
-  in [#379](https://github.com/moq-dev/kodecs/issues/379).
-- **DMA-BUF import and video post-processing.** `dmabuf` wraps a DRM PRIME
-  buffer as a surface without copying it; `vpp` blits one surface into another
-  through `VAEntrypointVideoProc`, scaling, converting, and re-tiling on the
-  way. `Processor::resize` scales into NV12 surfaces it recycles per size, so a
-  stream of resizes costs no allocation per frame.
-- **H.264 and H.265 decode** over VA-API: one Annex-B access unit in,
-  tightly-packed NV12 out, with in-stream parameter sets, a conformant DPB, and
-  mid-stream resolution changes. H.264 covers reference marking, reordering,
-  and frame\_num gaps; H.265 covers reference picture sets, long-term
-  references, open-GOP CRA pictures, and dependent slice segments, and puts a
-  picture out as soon as the SPS's reorder limit allows, so a stream without
-  B-frames comes out with no delay. H.265 is the Main profile, plus Main 10 and
-  Main Still Picture streams that hold 8-bit samples. Progressive 8-bit 4:2:0
-  only, with right/bottom cropping supported and left/top cropping rejected.
-  H.264 was verified bit-exact against ffmpeg's software decoder on Intel
-  Meteor Lake (iHD 26.1.5) for constrained baseline, main with B-frames, high at
-  720p, and a cropped non-macroblock-aligned size. Both codecs, coded by x264
-  and x265 with B-frames at 320x240 and cropped at 852x478, run bit-exact as a
-  test wherever ffmpeg and a VA-API device are both present, and pass on Intel
-  Arrow Lake (iHD 26.1.2) and AMD Radeon RX 9070 (radeonsi, Mesa 26.0.8).
-- **Checked-in bindings from pinned headers.** [`bindgen.sh`](./bindgen.sh)
-  fetches the headers of the libva release it pins and generates
-  [`src/bindings/libva.rs`](./src/bindings/libva.rs) from them, limited to the
-  functions, types, and constants the crate names. The output is
-  checked in, so building the crate needs **no libclang, no libva-dev, and no
-  build script**, and the pinned version means a system libva bump can't drift
-  the bindings. The file is portable: fixed-width C types, and any VPP struct
-  whose padding libva sizes by pointer width carries both layouts under a
-  `cfg`. Its layout assertions hold the x86_64 Linux ABI, so they compile only
-  in that target's tests.
-- **Loads system libva at runtime on Linux.** The generated `Va` function table
-  loads `libva` / `libva-drm` with `libloading`. Building needs no system libva,
-  and a binary can start without it; opening a display reports a missing driver
-  or library, or a libva too old to have every symbol the crate calls. Off Linux
-  the crate compiles empty (`#![cfg(target_os = "linux")]`) and pulls in no
-  dependencies, so its tests run only on Linux.
-- **Tested offline against a fake driver.** Every libva call goes through the
-  display's `VaApi` table, which unit tests replace with a fake (`src/mock.rs`),
-  so drop order, error paths, and what the driver reads through each pointer run
-  in `just ci` without a GPU. The fake also decodes, checking each picture's
-  parameters against the surfaces it made, and `fuzz/` drives the H.264 and
-  H.265 decoders over it with hostile streams.
+Key safety properties:
 
-## Upstream
-
-Last checked **2026-12-04**, starting from the Discord vendor baselines:
-
-| Source | Vendored baseline | ChromeOS default branch checked |
-| --- | --- | --- |
-| cros-libva | [`discord-0.0.13`, `896a248e`](https://github.com/discord/cros-libva/commit/896a248e003caae7a7120812f7eaa423c93a920d) | [`59384456ac2ae78c0c3e5515f41ef1efd9b802cf`](https://github.com/chromeos/cros-libva/commit/59384456ac2ae78c0c3e5515f41ef1efd9b802cf) |
-| cros-codecs | [`discord-0.0.5`, `9cdecb19`](https://github.com/discord/cros-codecs/commit/9cdecb192ee3682950d02bd80a7f106163531b76) | [`a050c6cde530e563197ee9e3e72ab01f48a0c41f`](https://github.com/chromeos/cros-codecs/commit/a050c6cde530e563197ee9e3e72ab01f48a0c41f) |
-
-The forks diverge, so compare commits reachable from the checked head but not
-the baseline, rather than replacing Discord's additions with the upstream tree.
-Copied code this crate doesn't use is deleted rather than kept for parity, so a
-fix to it upstream doesn't apply here.
-The 2026-10-31 run checked all five cros-libva commits and the one cros-codecs
-commit below. On 2026-12-04 neither ChromeOS head had moved, and Discord's
-`discord-*` branches had nothing past the baselines.
-
-| Commit | Disposition |
-| --- | --- |
-| cros-libva [`838808ce`](https://github.com/chromeos/cros-libva/commit/838808cebfeff64f5c3543c873dbc604857b3702), protected-content headers | Not needed: no protected-content consumer or Android build in this crate. |
-| cros-libva [`89454d66`](https://github.com/chromeos/cros-libva/commit/89454d660411627a4a463116fdea00ac1ac888bc), explicit image lifetimes | Already present in `Image::create_from` and `Image::derive_from`. |
-| cros-libva [`9f3c0d92`](https://github.com/chromeos/cros-libva/commit/9f3c0d9264ec04b4fa792764178b879341ce33b1), packed-header bindings | Already present in the `bindgen` allowlist, `buffer.rs`, and the H.264 encoder. |
-| cros-libva [`ed9c63b7`](https://github.com/chromeos/cros-libva/commit/ed9c63b743ce9490e1079a8b0c1a24b8e879324f), borrowed input buffers | Optional copy avoidance, not a correctness fix. Keep the existing owned-buffer API; no new public API or optimization without measurement. |
-| cros-libva [`59384456`](https://github.com/chromeos/cros-libva/commit/59384456ac2ae78c0c3e5515f41ef1efd9b802cf), libva 2.23 VP9 fields | Not applicable: the codec drivers support only H.264 and H.265, and the VP9 buffers were since removed. |
-| cros-codecs [`a050c6cd`](https://github.com/chromeos/cros-codecs/commit/a050c6cde530e563197ee9e3e72ab01f48a0c41f), release log filtering | Ported: remove `log/release_max_level_debug`, which conflicts with a consumer selecting another release level. The crate now logs through `tracing`. |
-
-GitHub's published security-advisory endpoints for
-[chromeos/cros-libva](https://github.com/chromeos/cros-libva/security/advisories),
-[chromeos/cros-codecs](https://github.com/chromeos/cros-codecs/security/advisories),
-[discord/cros-libva](https://github.com/discord/cros-libva/security/advisories), and
-[discord/cros-codecs](https://github.com/discord/cros-codecs/security/advisories)
-all returned empty lists on 2026-12-04. GitHub's global Rust advisory queries for
-`cros-libva` and `cros-codecs` also returned none. This records the published
-advisories checked, not a guarantee that no undisclosed vulnerabilities exist.
+- **Uninitialized mapped memory:** `ImageMut` exposes mapped driver memory only
+  as `&mut [MaybeUninit<u8>]` via `ImageMut::as_uninit_mut` (no `AsMut<[u8]>`).
+- **Drop order and poisoning:** `Encoder` drops its coded buffer, context,
+  surfaces, config, and display in VA-API teardown order. Any upload-submit,
+  encode, sync, or coded-output failure poisons the session so it cannot be
+  reused. A failed `vaRenderPicture` attempts a best-effort `vaEndPicture`
+  before returning.
+- **Coded buffer validation:** `MappedCodedBuffer` bounds segment traversal
+  (`MAX_CODED_SEGMENTS`), checks segment alignment, rejects null nonzero
+  segments, checks total size against the coded buffer capacity, rejects empty
+  output, and refuses `SLICE_OVERFLOW`, `FRAME_SIZE_OVERFLOW`, and
+  `BAD_BITSTREAM` status flags.
+- **Matching SPS/PPS:** `Encoder::new` requires packed SPS and PPS headers and
+  exposes the exact bare NAL units via `Encoder::sps()` and `Encoder::pps()`
+  before the first frame is encoded.
+- **Bounded sync polling:** `Config::sync_timeout` polls `vaQuerySurfaceStatus`
+  until `VASurfaceReady` before calling `vaSyncSurface`. A driver ioctl blocked
+  inside the kernel cannot be interrupted in-process; hard killability requires
+  process isolation.
+- **Cross-architecture ABI checks:** `src/bindings/test.rs` enforces compile-time
+  size, alignment, and field-offset assertions against the system `libva` headers
+  for `x86_64`, `aarch64`, and `arm`.
+- **Checked-in runtime bindings:** `libva` is loaded at runtime via `libloading`
+  with only the symbols required for H.264 encode. Building needs no `libclang`,
+  no `libva-dev`, and no build script.
 
 ## Layout
 
-- `src/`: libva bindings (`bindings`, `display`, `surface`, `buffer`, ...), the
-  H.264 DPB (`codec::h264`; kodecs-h264 parses and writes the H.264 syntax),
-  the H.265 DPB (`codec::h265`; kodecs-h265 parses the H.265 syntax), the H.265
-  header writer (`encode/h265.rs`), the thin encode
-  and decode drivers (`encode`, `decode`), DMA-BUF import (`dmabuf`), video
-  post-processing (`vpp`), and the color space both share (`color`).
-- `libva-wrapper.h` and [`bindgen.sh`](./bindgen.sh): what generates
-  `src/bindings/libva.rs`.
-
-Regenerate the bindings with bindgen-cli and rustfmt on the PATH, after bumping
-the script's `tag` to move to a newer libva or adding a newly used libva symbol to
-its allowlists:
-
-```sh
-nix develop --command nix shell nixpkgs#rust-bindgen --command ./bindgen.sh
-```
+- `src/`: runtime `libva` bindings (`bindings`, `api`), RAII wrappers
+  (`display`, `config`, `context`, `surface`, `buffer`, `image`, `picture`,
+  `generic_value`), color metadata (`color`), and the H.264 encoder (`encode`).
+- `libva-wrapper.h` and [`bindgen.sh`](./bindgen.sh): regenerates
+  `src/bindings/libva.rs` for the H.264 encode symbol allowlist.
 
 ## Licensing
 

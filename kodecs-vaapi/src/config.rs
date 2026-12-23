@@ -38,10 +38,8 @@ impl Config {
 	) -> Result<Self, VaError> {
 		let mut config_id = 0u32;
 
-		// Safe because `self` represents a valid `VADisplay`.
-		//
-		// The `attrs` vector is also properly initialized and its actual size is passed to
-		// `vaCreateConfig`, so it is impossible to write past the end of its storage by mistake.
+		// SAFETY: `display` is a valid initialized `VADisplay`, `attrs` is initialized and
+		// passed with its exact length via `ffi_int`, and `config_id` is writable.
 		va_check(unsafe {
 			display.api().vaCreateConfig(
 				display.handle(),
@@ -67,10 +65,8 @@ impl Config {
 	// the underlying hardware supports the creation of VA surfaces in various formats, then this
 	// function will enumerate all pixel formats that are supported.
 	fn query_surface_attributes(&mut self) -> Result<Vec<bindings::VASurfaceAttrib>, VaError> {
-		// Safe because `self` represents a valid VAConfig. We first query how
-		// much space is needed by the C API by passing in NULL in the first
-		// call to `vaQuerySurfaceAttributes`.
 		let mut attrs_len: std::os::raw::c_uint = 0;
+		// SAFETY: `self` represents a valid `VAConfig`; passing NULL requests the count.
 		va_check(unsafe {
 			self.display.api().vaQuerySurfaceAttributes(
 				self.display.handle(),
@@ -80,24 +76,24 @@ impl Config {
 			)
 		})?;
 
-		let capacity = attrs_len as usize;
+		let capacity =
+			usize::try_from(attrs_len).map_err(|_| VaError::status(bindings::VA_STATUS_ERROR_OPERATION_FAILED))?;
 		let mut attrs = Vec::with_capacity(capacity);
 		let mut len: std::os::raw::c_uint = attrs_len;
-		// Safe because we allocate a vector with the required capacity as
-		// returned by the initial call to vaQuerySurfaceAttributes. We then
-		// pass a valid pointer to it.
+		// SAFETY: `attrs` has capacity for `attrs_len` elements and `len` is initialized to `attrs_len`.
 		va_check(unsafe {
 			self.display
 				.api()
 				.vaQuerySurfaceAttributes(self.display.handle(), self.id, attrs.as_mut_ptr(), &mut len)
 		})?;
-		if len as usize > capacity {
-			return Err(VaError::status(bindings::VA_STATUS_ERROR_OPERATION_FAILED));
-		}
+		let len = usize::try_from(len)
+			.ok()
+			.filter(|&len| len <= capacity)
+			.ok_or_else(|| VaError::status(bindings::VA_STATUS_ERROR_OPERATION_FAILED))?;
 
-		// Safe because vaQuerySurfaceAttributes wrote `len` entries, which fit the capacity.
+		// SAFETY: `vaQuerySurfaceAttributes` succeeded and wrote `len <= capacity` initialized entries.
 		unsafe {
-			attrs.set_len(len as usize);
+			attrs.set_len(len);
 		}
 
 		Ok(attrs)
@@ -121,7 +117,7 @@ impl Config {
 
 impl Drop for Config {
 	fn drop(&mut self) {
-		// Safe because `self` represents a valid Config.
+		// SAFETY: `self.id` is a valid `VAConfigID` of `self.display`, destroyed once on drop.
 		let status = va_check(unsafe { self.display.api().vaDestroyConfig(self.display.handle(), self.id) });
 
 		if let Err(e) = status {

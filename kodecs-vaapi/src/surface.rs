@@ -2,9 +2,10 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-use std::os::fd::FromRawFd;
-use std::os::fd::OwnedFd;
 use std::os::raw::c_void;
+use std::time::{Duration, Instant};
+
+use thiserror::Error;
 
 use crate::bindings;
 use crate::display::Display;
@@ -13,6 +14,23 @@ use crate::va_check;
 use crate::UsageHint;
 use crate::VASurfaceID;
 use crate::VaError;
+
+/// Error returned when waiting for a surface to complete pending operations.
+#[derive(Debug, Error)]
+pub(crate) enum SyncError {
+	/// A libva call failed.
+	#[error("{0}")]
+	Va(#[from] VaError),
+	/// The surface did not reach `VASurfaceReady` before the configured deadline.
+	#[error("surface sync timed out after {0:?}")]
+	Timeout(Duration),
+	/// The driver reported `VASurfaceSkipped` during encode.
+	#[error("driver reported VASurfaceSkipped for encoded surface")]
+	Skipped,
+	/// The driver returned an unrecognized `VASurfaceStatus`.
+	#[error("driver returned unknown VASurfaceStatus {0:#x}")]
+	UnknownStatus(u32),
+}
 
 /// Trait describing a memory backing for surfaces.
 ///
@@ -96,24 +114,6 @@ impl bindings::VASurfaceAttrib {
 			value: bindings::VAGenericValue::from(usage_hint.bits() as i32),
 		}
 	}
-
-	/// Marks the surface as importing DRM PRIME 2 memory, the only external memory the crate takes.
-	pub fn new_drm_prime_2_memory_type() -> Self {
-		Self {
-			type_: bindings::VASurfaceAttribType::VASurfaceAttribMemoryType,
-			flags: bindings::VA_SURFACE_ATTRIB_SETTABLE,
-			value: bindings::VAGenericValue::from(bindings::VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME_2 as i32),
-		}
-	}
-
-	/// Points the driver at `desc`, which must stay in place until `vaCreateSurfaces` returns.
-	pub fn new_drm_prime_2_descriptor(desc: &mut bindings::VADRMPRIMESurfaceDescriptor) -> Self {
-		Self {
-			type_: bindings::VASurfaceAttribType::VASurfaceAttribExternalBufferDescriptor,
-			flags: bindings::VA_SURFACE_ATTRIB_SETTABLE,
-			value: bindings::VAGenericValue::from(desc as *mut _ as *mut c_void),
-		}
-	}
 }
 
 impl<D: SurfaceMemoryDescriptor> Surface<D> {
@@ -143,9 +143,9 @@ impl<D: SurfaceMemoryDescriptor> Surface<D> {
 
 			let mut surface_id: VASurfaceID = 0;
 			descriptor.create_with(attrs, |attrs| {
-				// Safe because `display` is a valid VADisplay, `surface_id` holds the one surface
-				// asked for, `attrs` is passed with its length, and what its pointers name lives
-				// until `create_with` returns.
+				// SAFETY: `display` is a valid initialized `VADisplay`, `surface_id` is writable
+				// for the single surface requested, `attrs` is passed with its exact length, and
+				// any pointers inside it live until `create_with` returns.
 				va_check(unsafe {
 					display.api().vaCreateSurfaces(
 						display.handle(),
@@ -179,11 +179,16 @@ impl<D: SurfaceMemoryDescriptor> Surface<D> {
 	/// Wrapper around `vaSyncSurface` that blocks until all pending operations on the render
 	/// target have been completed.
 	///
-	/// Upon return it
-	/// is safe to use the render target for a different picture.
+	/// Upon return it is safe to use the render target for a different picture.
 	pub fn sync(&self) -> Result<(), VaError> {
-		// Safe because `self` represents a valid VASurface.
+		// SAFETY: `self.id` is a valid `VASurfaceID` belonging to `self.display`.
 		va_check(unsafe { self.display.api().vaSyncSurface(self.display.handle(), self.id) })
+	}
+
+	/// Waits for `self` to complete pending operations, optionally polling `vaQuerySurfaceStatus`
+	/// until `VASurfaceReady` before calling `vaSyncSurface`.
+	pub(crate) fn sync_with_timeout(&self, timeout: Option<Duration>) -> Result<(), SyncError> {
+		sync_surface_with_timeout(&self.display, self.id, timeout)
 	}
 
 	/// Convenience function to return a VASurfaceID vector. Useful to interface with the C API
@@ -201,87 +206,61 @@ impl<D: SurfaceMemoryDescriptor> Surface<D> {
 	pub fn size(&self) -> (u32, u32) {
 		(self.width, self.height)
 	}
+}
 
-	/// Exports the surface for reading, with its planes composed into layers.
-	///
-	/// Call [`Self::sync`] before reading the exported memory if the GPU may still be writing it.
-	pub fn export_prime(&self) -> Result<DrmPrimeSurfaceDescriptor, VaError> {
-		let mut desc: bindings::VADRMPRIMESurfaceDescriptor = Default::default();
+/// Polls `vaQuerySurfaceStatus` on `surface_id` until `VASurfaceReady` within `timeout`,
+/// then calls `vaSyncSurface`. When `timeout` is `None`, calls `vaSyncSurface` directly.
+pub(crate) fn sync_surface_with_timeout(
+	display: &Display,
+	surface_id: bindings::VASurfaceID,
+	timeout: Option<Duration>,
+) -> Result<(), SyncError> {
+	let Some(timeout) = timeout else {
+		// SAFETY: `surface_id` is a valid `VASurfaceID` belonging to `display`.
+		return va_check(unsafe { display.api().vaSyncSurface(display.handle(), surface_id) }).map_err(SyncError::Va);
+	};
 
+	let deadline = Instant::now() + timeout;
+	let mut yielded = false;
+	let mut sleep = Duration::from_micros(200);
+	loop {
+		let mut status: bindings::VASurfaceStatus::Type = 0;
+		// SAFETY: `display` is valid, `surface_id` is a valid surface on `display`, and
+		// `status` is a valid writable output pointer.
 		va_check(unsafe {
-			self.display.api().vaExportSurfaceHandle(
-				self.display.handle(),
-				self.id(),
-				bindings::VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME_2,
-				bindings::VA_EXPORT_SURFACE_READ_ONLY | bindings::VA_EXPORT_SURFACE_COMPOSED_LAYERS,
-				&mut desc as *mut _ as *mut c_void,
-			)
+			display
+				.api()
+				.vaQuerySurfaceStatus(display.handle(), surface_id, &mut status)
 		})?;
-
-		// We do not use a `From<VADRMPRIMESurfaceDescriptor>` implementation as this would allow
-		// to create "safe" descriptors outside of this method and thus from made up values,
-		// violating the safety guarantee that our FDs are legit.
-
-		// Take ownership of every fd the driver exported before validating anything, so
-		// a descriptor we refuse still closes them.
-		let num_objects = desc.num_objects as usize;
-		let objects: Vec<_> = desc
-			.objects
-			.iter()
-			.take(num_objects)
-			.filter(|o| o.fd >= 0)
-			.map(|o| {
-				DrmPrimeSurfaceDescriptorObject {
-					// Safe because `o.fd` is a non-negative file descriptor `vaExportSurfaceHandle`
-					// handed to us, and nothing else owns it.
-					fd: unsafe { OwnedFd::from_raw_fd(o.fd) },
-					size: o.size,
-					drm_format_modifier: o.drm_format_modifier,
+		match status {
+			bindings::VASurfaceStatus::VASurfaceReady => {
+				// SAFETY: `surface_id` is a valid `VASurfaceID` belonging to `display` and
+				// reported `VASurfaceReady`.
+				return va_check(unsafe { display.api().vaSyncSurface(display.handle(), surface_id) })
+					.map_err(SyncError::Va);
+			}
+			bindings::VASurfaceStatus::VASurfaceSkipped => return Err(SyncError::Skipped),
+			bindings::VASurfaceStatus::VASurfaceRendering | bindings::VASurfaceStatus::VASurfaceDisplaying => {
+				let now = Instant::now();
+				if now >= deadline {
+					return Err(SyncError::Timeout(timeout));
 				}
-			})
-			.collect();
-
-		let num_layers = desc.num_layers as usize;
-		let layers_valid = desc.layers.iter().take(num_layers).all(|l| {
-			let planes = l.num_planes as usize;
-			planes <= l.object_index.len() && l.object_index[..planes].iter().all(|&i| (i as usize) < num_objects)
-		});
-		if num_objects > desc.objects.len()
-			|| objects.len() != num_objects
-			|| num_layers > desc.layers.len()
-			|| !layers_valid
-		{
-			return Err(VaError::status(bindings::VA_STATUS_ERROR_OPERATION_FAILED));
+				if !yielded {
+					yielded = true;
+					std::thread::yield_now();
+				} else {
+					let remaining = deadline.saturating_duration_since(now);
+					std::thread::sleep(sleep.min(remaining));
+					sleep = (sleep * 2).min(Duration::from_millis(1));
+				}
+			}
+			other => return Err(SyncError::UnknownStatus(other)),
 		}
-
-		let layers = (0..num_layers)
-			.map(|i| desc.layers[i])
-			.map(|l| DrmPrimeSurfaceDescriptorLayer {
-				drm_format: l.drm_format,
-				num_planes: l.num_planes,
-				object_index: [
-					l.object_index[0] as u8,
-					l.object_index[1] as u8,
-					l.object_index[2] as u8,
-					l.object_index[3] as u8,
-				],
-				offset: l.offset,
-				pitch: l.pitch,
-			})
-			.collect();
-
-		Ok(DrmPrimeSurfaceDescriptor {
-			fourcc: desc.fourcc,
-			width: desc.width,
-			height: desc.height,
-			objects,
-			layers,
-		})
 	}
 }
 
-// No `AsMut`: the surface reads the descriptor's memory, such as a DMA-BUF's fds, for as
-// long as it lives, so nothing may replace or close it before the surface drops.
+// No `AsMut`: the surface reads the descriptor's memory for as long as it lives,
+// so nothing may replace or close it before the surface drops.
 impl<D: SurfaceMemoryDescriptor> AsRef<D> for Surface<D> {
 	fn as_ref(&self) -> &D {
 		&self.descriptor
@@ -290,51 +269,13 @@ impl<D: SurfaceMemoryDescriptor> AsRef<D> for Surface<D> {
 
 impl<D: SurfaceMemoryDescriptor> Drop for Surface<D> {
 	fn drop(&mut self) {
-		// Safe because `self` represents a valid VASurface.
+		// SAFETY: `self.id` is a valid `VASurfaceID` belonging to `self.display`, destroyed once on drop.
 		unsafe {
 			self.display
 				.api()
 				.vaDestroySurfaces(self.display.handle(), &mut self.id, 1)
 		};
 	}
-}
-
-/// One DMA-BUF backing an exported surface.
-pub struct DrmPrimeSurfaceDescriptorObject {
-	/// Owned handle to the buffer.
-	pub fd: OwnedFd,
-	/// Buffer size in bytes.
-	pub size: u32,
-	/// DRM modifier describing the memory layout, such as tiling or compression.
-	pub drm_format_modifier: u64,
-}
-
-/// One DRM image and the location of each of its planes.
-pub struct DrmPrimeSurfaceDescriptorLayer {
-	/// DRM fourcc for this layer.
-	pub drm_format: u32,
-	/// Number of valid entries at the start of each plane array.
-	pub num_planes: u32,
-	/// Index of each plane's DMA-BUF in [`DrmPrimeSurfaceDescriptor::objects`].
-	pub object_index: [u8; 4],
-	/// Byte offset of each plane within its DMA-BUF.
-	pub offset: [u32; 4],
-	/// Row stride in bytes for each plane.
-	pub pitch: [u32; 4],
-}
-
-/// A surface exported by [`Surface::export_prime`].
-pub struct DrmPrimeSurfaceDescriptor {
-	/// VA fourcc for the whole surface.
-	pub fourcc: u32,
-	/// Surface width in pixels.
-	pub width: u32,
-	/// Surface height in pixels.
-	pub height: u32,
-	/// DMA-BUFs that own the storage for the planes.
-	pub objects: Vec<DrmPrimeSurfaceDescriptorObject>,
-	/// Images describing how to read the planes from [`Self::objects`].
-	pub layers: Vec<DrmPrimeSurfaceDescriptorLayer>,
 }
 
 #[cfg(test)]

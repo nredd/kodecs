@@ -30,7 +30,7 @@ impl TryFrom<bindings::VAGenericValue> for GenericValue {
 
 	fn try_from(value: bindings::VAGenericValue) -> Result<Self, Self::Error> {
 		match value.type_ {
-			// Safe because the type says the union holds its integer member.
+			// SAFETY: `value.type_` identifies the active union field as `i`.
 			bindings::VAGenericValueType::VAGenericValueTypeInteger => Ok(Self::Integer(unsafe { value.value.i })),
 			bindings::VAGenericValueType::VAGenericValueTypeFloat => Ok(Self::Float),
 			bindings::VAGenericValueType::VAGenericValueTypePointer => Ok(Self::Pointer),

@@ -1,6 +1,5 @@
 [workspace]
-# H.265 remains temporarily while the VA-API encoder is being stripped.
-members = ["kodecs-h264", "kodecs-h265", "kodecs-vaapi"]
+members = ["kodecs-h264", "kodecs-vaapi"]
 resolver = "3"
 
 [workspace.package]
@@ -14,11 +13,12 @@ rust-version = "1.91"
 # Every suppression says why, so the next lint audit can judge it.
 allow_attributes = "warn"
 allow_attributes_without_reason = "warn"
+# Every unsafe block and unsafe impl must document its soundness invariant.
+undocumented_unsafe_blocks = "deny"
 
 [workspace.lints.rust]
-# cargo-fuzz builds with `--cfg fuzzing`.
-unexpected_cfgs = { level = "warn", check-cfg = ["cfg(fuzzing)", "cfg(verus_keep_ghost)"] }
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(verus_keep_ghost)"] }
+unsafe_op_in_unsafe_fn = "deny"
 
 [profile.dev.package]
-klaw.opt-level = 3
 kodecs-h264.opt-level = 3

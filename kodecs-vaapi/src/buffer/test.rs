@@ -2,7 +2,7 @@ use crate::bindings::{
 	VA_CODED_BUF_STATUS_SLICE_OVERFLOW_MASK, VA_STATUS_ERROR_INVALID_BUFFER, VA_STATUS_ERROR_INVALID_PARAMETER,
 };
 use crate::mock::{context, Call, Segment, State};
-use crate::{BufferType, MappedCodedBuffer};
+use crate::{BufferType, EncPackedHeaderParameter, EncPackedHeaderType, MappedCodedBuffer};
 
 #[test]
 fn coded_segments_read_in_order_until_unmapped() {
@@ -65,6 +65,75 @@ fn a_segment_without_its_bytes_fails_and_unmaps() {
 }
 
 #[test]
+fn a_segment_exceeding_max_bytes_fails_and_unmaps() {
+	let (_config, context, mock) = context(State {
+		coded: vec![Segment::new(0, b"abcdef"), Segment::new(0, b"ghijkl")],
+		..Default::default()
+	});
+	let mut coded = context.create_enc_coded(8).expect("create a coded buffer");
+	let id = coded.id();
+	mock.take_calls();
+
+	let Err(err) = MappedCodedBuffer::new(&mut coded) else {
+		panic!("segments exceeding coded buffer capacity must fail the map");
+	};
+	assert_eq!(err.va_status(), VA_STATUS_ERROR_INVALID_BUFFER as i32);
+	assert_eq!(mock.take_calls(), [Call::MapBuffer(id), Call::UnmapBuffer(id)]);
+}
+
+#[test]
+fn a_cyclic_or_runaway_segment_chain_fails_and_unmaps() {
+	let (_config, context, mock) = context(State {
+		coded: vec![Segment::new(0, b"a")],
+		cycle_coded: true,
+		..Default::default()
+	});
+	let mut coded = context.create_enc_coded(1024 * 1024).expect("create a coded buffer");
+	let id = coded.id();
+	mock.take_calls();
+
+	let Err(err) = MappedCodedBuffer::new(&mut coded) else {
+		panic!("cyclic coded segment list must fail the map");
+	};
+	assert_eq!(err.va_status(), VA_STATUS_ERROR_INVALID_BUFFER as i32);
+	assert_eq!(mock.take_calls(), [Call::MapBuffer(id), Call::UnmapBuffer(id)]);
+}
+
+#[test]
+fn a_too_long_segment_chain_fails_and_unmaps() {
+	let (_config, context, mock) = context(State {
+		coded: (0..=super::MAX_CODED_SEGMENTS).map(|_| Segment::new(0, b"")).collect(),
+		..Default::default()
+	});
+	let mut coded = context.create_enc_coded(1024).expect("create a coded buffer");
+	let id = coded.id();
+	mock.take_calls();
+
+	let Err(err) = MappedCodedBuffer::new(&mut coded) else {
+		panic!("segment chain past MAX_CODED_SEGMENTS must fail the map");
+	};
+	assert_eq!(err.va_status(), VA_STATUS_ERROR_INVALID_BUFFER as i32);
+	assert_eq!(mock.take_calls(), [Call::MapBuffer(id), Call::UnmapBuffer(id)]);
+}
+
+#[test]
+fn a_misaligned_segment_pointer_fails_and_unmaps() {
+	let (_config, context, mock) = context(State {
+		misalign_coded: true,
+		..Default::default()
+	});
+	let mut coded = context.create_enc_coded(1024).expect("create a coded buffer");
+	let id = coded.id();
+	mock.take_calls();
+
+	let Err(err) = MappedCodedBuffer::new(&mut coded) else {
+		panic!("misaligned segment pointer must fail the map");
+	};
+	assert_eq!(err.va_status(), VA_STATUS_ERROR_INVALID_BUFFER as i32);
+	assert_eq!(mock.take_calls(), [Call::MapBuffer(id), Call::UnmapBuffer(id)]);
+}
+
+#[test]
 fn a_failed_map_does_not_unmap() {
 	let (_config, context, mock) = context(State {
 		fail_map: true,
@@ -82,14 +151,18 @@ fn a_failed_map_does_not_unmap() {
 fn a_buffer_is_destroyed_on_drop_and_only_if_created() {
 	let (_config, context, mock) = context(State::default());
 	let buffer = context
-		.create_buffer(BufferType::SliceData(vec![1, 2, 3]))
+		.create_buffer(BufferType::EncPackedHeaderParameter(EncPackedHeaderParameter::new(
+			EncPackedHeaderType::Sequence,
+			8,
+			true,
+		)))
 		.expect("create a buffer");
 	let id = buffer.id;
 	drop(buffer);
 	assert_eq!(mock.take_calls(), [Call::CreateBuffer(id), Call::DestroyBuffer(id)]);
 
 	mock.state().fail_buffers = true;
-	assert!(context.create_buffer(BufferType::SliceData(vec![1])).is_err());
+	assert!(context.create_buffer(BufferType::EncPackedHeaderData(vec![1])).is_err());
 	assert_eq!(mock.take_calls(), []);
 }
 
@@ -108,7 +181,7 @@ fn a_buffer_keeps_its_context_alive() {
 	let (_config, context, mock) = context(State::default());
 	let context_id = context.id();
 	let buffer = context
-		.create_buffer(BufferType::SliceData(vec![1]))
+		.create_buffer(BufferType::EncPackedHeaderData(vec![1]))
 		.expect("create a buffer");
 	let id = buffer.id;
 	drop(context);

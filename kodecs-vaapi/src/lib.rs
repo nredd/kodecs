@@ -2,13 +2,13 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-//! VA-API H.264 and H.265 encode and decode plus AV1 encode, with libva loaded at runtime.
+//! VA-API H.264 hardware encoder, with libva loaded at runtime.
 //!
-//! [`encode::Encoder`] and [`decode::Decoder`] each open their own [`Display`], and
-//! [`vpp::Processor`] imports, scales, and converts [`dmabuf::DmaBuf`]s on the GPU.
+//! [`encode::Encoder`] opens a [`Display`] and encodes tightly-packed NV12
+//! frames into an Annex-B H.264 elementary stream using `kodecs-h264` for SPS,
+//! PPS, and slice headers.
 
-// VA-API and DMA-BUF are Linux-only, so elsewhere the crate is an empty stub and
-// moq-video only depends on it there.
+// VA-API is Linux-only, so elsewhere the crate is an empty stub.
 #![cfg_attr(
 	not(target_os = "linux"),
 	allow(
@@ -27,27 +27,18 @@ mod display;
 mod generic_value;
 mod image;
 mod picture;
-mod pool;
 mod surface;
 mod usage_hint;
 
-// Vendored from discord/cros-codecs (BSD-3-Clause): the H.264 and H.265 DPBs, and
-// thin VA-API encode and decode drivers. kodecs-h264 parses and writes the H.264
-// syntax, and kodecs-h265 parses the H.265 syntax.
+// Vendored from discord/cros-codecs (BSD-3-Clause): thin VA-API H.264 encode
+// driver. kodecs-h264 parses and writes the H.264 syntax.
 mod codec;
-pub mod decode;
 pub mod encode;
 
-// Written for this crate: DMA-BUF import, the color space an encoder labels its
-// stream with, and the VA-API video post-processing entrypoint, which scales,
-// converts, and re-tiles surfaces on the GPU.
+// Written for this crate: the color space the encoder labels its stream with.
 mod color;
-pub mod dmabuf;
-pub mod vpp;
 
-#[cfg(any(test, feature = "fuzz"))]
-pub mod fuzz;
-#[cfg(any(test, feature = "fuzz"))]
+#[cfg(test)]
 mod mock;
 #[cfg(test)]
 mod test;
@@ -64,17 +55,12 @@ use generic_value::*;
 use picture::*;
 use surface::*;
 
-pub use bindings::{
-	LoadError, VAEntrypoint, VAImage, VAImageFormat, VAProfile, VA_FOURCC_BGRA, VA_FOURCC_BGRX, VA_FOURCC_I420,
-	VA_FOURCC_NV12, VA_FOURCC_RGBA, VA_FOURCC_RGBX, VA_RT_FORMAT_RGB32, VA_RT_FORMAT_YUV420,
-};
+pub use bindings::{LoadError, VAEntrypoint, VAImage, VAImageFormat, VAProfile, VA_FOURCC_NV12, VA_RT_FORMAT_YUV420};
 pub use codec::Codec;
 pub use color::{Color, Matrix};
 pub use display::{Display, DrmDeviceIterator, OpenDrmDisplayError};
-pub use image::{Image, ImageMut};
-pub use surface::{
-	DrmPrimeSurfaceDescriptor, DrmPrimeSurfaceDescriptorLayer, DrmPrimeSurfaceDescriptorObject, Surface,
-};
+pub use image::ImageMut;
+pub use surface::Surface;
 pub use usage_hint::UsageHint;
 
 use std::num::NonZeroI32;
@@ -105,12 +91,12 @@ impl std::fmt::Display for VaError {
 
 /// Describes `status` with `vaErrorStr` from `va`, or by its code without libva.
 fn describe(status: VAStatus, va: Option<&bindings::Va>) -> std::borrow::Cow<'static, str> {
-	// Safe because `vaErrorStr` returns a statically allocated, NUL-terminated string for any
+	// SAFETY: `vaErrorStr` returns a statically allocated, NUL-terminated string for any
 	// status, an unknown one included.
 	let text = va.map_or(std::ptr::null(), |va| unsafe { va.vaErrorStr(status) });
 	match text.is_null() {
 		true => format!("VA-API status {status:#x}").into(),
-		// Safe because the string is non-null, NUL-terminated, and never freed.
+		// SAFETY: the string is non-null, NUL-terminated, and statically allocated (never freed).
 		false => unsafe { std::ffi::CStr::from_ptr(text) }.to_string_lossy(),
 	}
 }
@@ -124,7 +110,7 @@ impl std::error::Error for VaError {}
 fn va_check(code: VAStatus) -> Result<(), VaError> {
 	match code as u32 {
 		bindings::VA_STATUS_SUCCESS => Ok(()),
-		// Safe because every status but `VA_STATUS_SUCCESS`, which is zero, is nonzero.
+		// SAFETY: every status except `VA_STATUS_SUCCESS` (which is zero) is nonzero.
 		_ => Err(VaError(unsafe { NonZeroI32::new_unchecked(code) })),
 	}
 }

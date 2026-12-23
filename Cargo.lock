@@ -21,33 +21,9 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
 
 [[package]]
-name = "hashbrown"
-version = "0.17.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "735eaa21a6a5ffb2e84362faaeb90c05ba8e19797ca30428478cb6ea3a4921bc"
-
-[[package]]
-name = "klaw"
-version = "0.6.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3fafea5c51de2045cbad74726a14f5511391f256517118bdfaedcc7c92d80c14"
-dependencies = [
- "hashbrown",
- "siphasher",
-]
-
-[[package]]
 name = "kodecs-h264"
 version = "0.5.3"
 dependencies = [
- "thiserror",
-]
-
-[[package]]
-name = "kodecs-h265"
-version = "0.4.1"
-dependencies = [
- "kodecs-h264",
  "thiserror",
 ]
 
@@ -57,9 +33,7 @@ version = "0.6.1"
 dependencies = [
  "anyhow",
  "bitflags",
- "klaw",
  "kodecs-h264",
- "kodecs-h265",
  "libloading",
  "thiserror",
  "tracing",
@@ -98,12 +72,6 @@ checksum = "1fbf4db142a473a8d80c26bbf18454ed458bf8d26c8219c331daecfdbd079001"
 dependencies = [
  "proc-macro2",
 ]
-
-[[package]]
-name = "siphasher"
-version = "1.0.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "54b968a05db2b6e4775083dace666558c5ebb5fce602385006c48dfe8d68454e"
 
 [[package]]
 name = "syn"

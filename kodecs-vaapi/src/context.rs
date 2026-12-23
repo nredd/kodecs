@@ -47,9 +47,9 @@ impl Context {
 			None => Default::default(),
 		};
 
-		// Safe because `self` represents a valid VADisplay and render_targets
-		// and ntargets are properly initialized. Note that render_targets==NULL
-		// is valid so long as ntargets==0.
+		// SAFETY: `display` is a valid initialized `VADisplay`, `config` is a valid `VAConfig`
+		// of `display`, `render_targets` is valid for its length (empty slice when `None`),
+		// and `context_id` is writable.
 		va_check(unsafe {
 			display.api().vaCreateContext(
 				display.handle(),
@@ -92,7 +92,7 @@ impl Context {
 
 impl Drop for Context {
 	fn drop(&mut self) {
-		// Safe because `self` represents a valid VAContext.
+		// SAFETY: `self.id` is a valid `VAContextID` of `self.display`, destroyed once on drop.
 		let status = va_check(unsafe { self.display.api().vaDestroyContext(self.display.handle(), self.id) });
 
 		if let Err(e) = status {

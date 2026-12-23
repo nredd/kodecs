@@ -70,56 +70,6 @@ impl BitWriter {
 		self.ue(code)
 	}
 
-	/// The bits written.
-	#[cfg(feature = "encode")]
-	pub(crate) fn len(&self) -> usize {
-		8 * self.bytes.len() - usize::from((8 - self.used) % 8)
-	}
-
-	/// Whether the next bit starts a byte.
-	#[cfg(feature = "encode")]
-	pub(crate) fn byte_aligned(&self) -> bool {
-		self.used == 0
-	}
-
-	/// Appends every bit `other` holds.
-	#[cfg(feature = "encode")]
-	pub(crate) fn append(&mut self, other: &BitWriter) {
-		if self.used == 0 {
-			self.bytes.extend_from_slice(&other.bytes);
-			self.used = other.used;
-			return;
-		}
-		let whole = other.bytes.len() - usize::from(other.used != 0);
-		for &byte in &other.bytes[..whole] {
-			self.byte(byte);
-		}
-		if other.used != 0 {
-			let last = other.bytes[whole];
-			for i in 0..other.used {
-				self.bit(last & (0x80 >> i) != 0);
-			}
-		}
-	}
-
-	/// Writes 8 bits.
-	#[cfg(feature = "encode")]
-	pub(crate) fn byte(&mut self, value: u8) {
-		if self.used == 0 {
-			self.bytes.push(value);
-		} else {
-			*self.bytes.last_mut().expect("a partial byte") |= value >> self.used;
-			self.bytes.push(value << (8 - self.used));
-		}
-	}
-
-	/// Empties the writer.
-	#[cfg(feature = "encode")]
-	pub(crate) fn clear(&mut self) {
-		self.bytes.clear();
-		self.used = 0;
-	}
-
 	/// Writes `rbsp_trailing_bits()` (7.3.2.11).
 	pub(crate) fn trailing(mut self) -> Vec<u8> {
 		self.bit(true);

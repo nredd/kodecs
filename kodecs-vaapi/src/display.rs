@@ -151,8 +151,8 @@ impl Display {
 			.open(path)
 			.map_err(OpenDrmDisplayError::DeviceOpen)?;
 
-		// Safe because fd represents a valid file descriptor and the pointer is checked for
-		// NULL afterwards.
+		// SAFETY: `fd` is a valid open file descriptor owned by `file`, and the returned
+		// pointer is checked for NULL immediately below.
 		let display = unsafe { api.vaGetDisplayDRM(file.as_raw_fd()) };
 		if display.is_null() {
 			return Err(OpenDrmDisplayError::VaGetDisplayDrm);
@@ -160,13 +160,12 @@ impl Display {
 
 		let mut major = 0i32;
 		let mut minor = 0i32;
-		// Safe because we ensure that the display is valid (i.e not NULL) before calling
-		// vaInitialize.
+		// SAFETY: `display` is non-null, and `major`/`minor` are valid writable `c_int` pointers.
 		if let Err(err) = va_check(unsafe { api.vaInitialize(display, &mut major, &mut minor) }) {
 			// `vaGetDisplayDRM` allocated the display, which only `vaTerminate` frees, even
 			// uninitialized: without it, probing every render node leaks one per node that
 			// is not VA-API's. The DRM fd closes after, as `file` drops.
-			// Safe because `display` is the non-null display above, terminated only here.
+			// SAFETY: `display` is the non-null display above, terminated only here.
 			unsafe { api.vaTerminate(display) };
 			return Err(OpenDrmDisplayError::VaInitialize(err));
 		}
@@ -209,26 +208,16 @@ impl Display {
 		Arc::ptr_eq(&self.0, &other.0)
 	}
 
-	/// Queries supported profiles by this display by wrapping `vaQueryConfigProfiles`.
-	pub fn query_config_profiles(&self) -> Result<Vec<bindings::VAProfile::Type>, VaError> {
-		// Safe because `self` represents a valid VADisplay.
-		let max = unsafe { self.api().vaMaxNumProfiles(self.handle()) };
-		// Safe because `self` represents a valid `VADisplay` and `query` passes a buffer of `max`.
-		query(max, |profiles, num| unsafe {
-			self.api().vaQueryConfigProfiles(self.handle(), profiles, num)
-		})
-	}
-
 	/// Returns the driver identification string from `vaQueryVendorString` in the vendor's format.
 	pub fn query_vendor_string(&self) -> std::result::Result<String, &'static str> {
-		// Safe because `self` represents a valid VADisplay.
+		// SAFETY: `self` represents a valid initialized `VADisplay`.
 		let vendor_string = unsafe { self.api().vaQueryVendorString(self.handle()) };
 
 		if vendor_string.is_null() {
 			return Err("vaQueryVendorString() returned NULL");
 		}
 
-		// Safe because we check the whether the vendor_String pointer is NULL
+		// SAFETY: `vendor_string` was checked non-null and libva returns a NUL-terminated static string.
 		Ok(unsafe { CStr::from_ptr(vendor_string) }.to_string_lossy().to_string())
 	}
 
@@ -237,9 +226,10 @@ impl Display {
 		&self,
 		profile: bindings::VAProfile::Type,
 	) -> Result<Vec<bindings::VAEntrypoint::Type>, VaError> {
-		// Safe because `self` represents a valid VADisplay.
+		// SAFETY: `self` represents a valid initialized `VADisplay`.
 		let max = unsafe { self.api().vaMaxNumEntrypoints(self.handle()) };
-		// Safe because `self` represents a valid VADisplay and `query` passes a buffer of `max`.
+		// SAFETY: `self` represents a valid initialized `VADisplay`, and `query` allocates
+		// and passes a writable buffer of `max` entries along with `num`.
 		query(max, |entrypoints, num| unsafe {
 			self.api()
 				.vaQueryConfigEntrypoints(self.handle(), profile, entrypoints, num)
@@ -257,8 +247,8 @@ impl Display {
 		entrypoint: bindings::VAEntrypoint::Type,
 		attributes: &mut [bindings::VAConfigAttrib],
 	) -> Result<(), VaError> {
-		// Safe because `self` represents a valid VADisplay. The slice length is passed to the C
-		// function, so it is impossible to write past the end of the slice's storage by mistake.
+		// SAFETY: `self` represents a valid initialized `VADisplay`, and `attributes` is passed
+		// with its exact length converted via `ffi_int`.
 		va_check(unsafe {
 			self.api().vaGetConfigAttributes(
 				self.handle(),
@@ -347,9 +337,10 @@ impl Display {
 
 	/// Returns available image formats for this display by wrapping around `vaQueryImageFormats`.
 	pub fn query_image_formats(&self) -> Result<Vec<bindings::VAImageFormat>, VaError> {
-		// Safe because `self` represents a valid VADisplay.
+		// SAFETY: `self` represents a valid initialized `VADisplay`.
 		let max = unsafe { self.api().vaMaxNumImageFormats(self.handle()) };
-		// Safe because `self` represents a valid VADisplay and `query` passes a buffer of `max`.
+		// SAFETY: `self` represents a valid initialized `VADisplay`, and `query` allocates
+		// and passes a writable buffer of `max` entries along with `num`.
 		query(max, |formats, num| unsafe {
 			self.api().vaQueryImageFormats(self.handle(), formats, num)
 		})
@@ -368,14 +359,15 @@ fn query<T>(max: c_int, query: impl FnOnce(*mut T, *mut c_int) -> bindings::VASt
 		.ok()
 		.filter(|&len| len <= capacity)
 		.ok_or_else(invalid)?;
-	// Safe because libva wrote `len` entries, which fit the `capacity` allocated above.
+	// SAFETY: libva reported success and wrote `len <= capacity` initialized entries into `list`.
 	unsafe { list.set_len(len) };
 	Ok(list)
 }
 
 impl Drop for Inner {
 	fn drop(&mut self) {
-		// Safe because `self` represents a valid VADisplay, and this is the last reference to it.
+		// SAFETY: `self.handle` is a valid `VADisplay`, and this `Drop` runs only once the
+		// last `Arc<Inner>` reference (including all surfaces, configs, and contexts) is gone.
 		unsafe {
 			self.api.vaTerminate(self.handle);
 			// The File will close the DRM fd on drop.
@@ -383,9 +375,11 @@ impl Drop for Inner {
 	}
 }
 
-// Safe because it only contains a `File` and a `VaApi`, which are Send+Sync, and a VADisplay
-// handle, which is also thread-safe. The Drop handler can also be safely called from any thread.
+// SAFETY: `Inner` contains a `File` and `Arc<dyn VaApi>` (both `Send + Sync`), and libva's
+// `VADisplay` handle is thread-safe for the operations this crate performs; `Drop` runs only
+// once on the last clone.
 unsafe impl Send for Inner {}
+// SAFETY: same as `Send` above; shared references only issue libva calls through `VaApi`.
 unsafe impl Sync for Inner {}
 
 #[cfg(test)]

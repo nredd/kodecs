@@ -4,7 +4,7 @@ use std::os::raw::{c_char, c_int, c_uint, c_void};
 
 use crate::bindings::{
 	VABufferID, VABufferType, VAConfigAttrib, VAConfigID, VAContextID, VADisplay, VAEntrypoint, VAImage, VAImageFormat,
-	VAImageID, VAProfile, VAStatus, VASurfaceAttrib, VASurfaceID, Va,
+	VAImageID, VAProfile, VAStatus, VASurfaceAttrib, VASurfaceID, VASurfaceStatus, Va,
 };
 
 macro_rules! va_api {
@@ -27,7 +27,7 @@ macro_rules! va_api {
 		impl VaApi for &'static Va {
 			$(
 				unsafe fn $name(&self, $($arg: $ty),*) -> $ret {
-					// Safe because the caller upholds libva's contract for this call.
+					// SAFETY: the caller upholds libva's contract for this call.
 					unsafe { Va::$name(*self, $($arg),*) }
 				}
 			)+
@@ -40,9 +40,7 @@ va_api! {
 	fn vaInitialize(dpy: VADisplay, major_version: *mut c_int, minor_version: *mut c_int) -> VAStatus;
 	fn vaTerminate(dpy: VADisplay) -> VAStatus;
 	fn vaQueryVendorString(dpy: VADisplay) -> *const c_char;
-	fn vaMaxNumProfiles(dpy: VADisplay) -> c_int;
 	fn vaMaxNumEntrypoints(dpy: VADisplay) -> c_int;
-	fn vaQueryConfigProfiles(dpy: VADisplay, profile_list: *mut VAProfile::Type, num_profiles: *mut c_int) -> VAStatus;
 	fn vaQueryConfigEntrypoints(
 		dpy: VADisplay,
 		profile: VAProfile::Type,
@@ -105,16 +103,14 @@ va_api! {
 	fn vaMapBuffer(dpy: VADisplay, buf_id: VABufferID, pbuf: *mut *mut c_void) -> VAStatus;
 	fn vaUnmapBuffer(dpy: VADisplay, buf_id: VABufferID) -> VAStatus;
 	fn vaDestroyBuffer(dpy: VADisplay, buffer_id: VABufferID) -> VAStatus;
-	fn vaExportSurfaceHandle(
-		dpy: VADisplay,
-		surface_id: VASurfaceID,
-		mem_type: u32,
-		flags: u32,
-		descriptor: *mut c_void,
-	) -> VAStatus;
 	fn vaBeginPicture(dpy: VADisplay, context: VAContextID, render_target: VASurfaceID) -> VAStatus;
 	fn vaRenderPicture(dpy: VADisplay, context: VAContextID, buffers: *mut VABufferID, num_buffers: c_int) -> VAStatus;
 	fn vaEndPicture(dpy: VADisplay, context: VAContextID) -> VAStatus;
+	fn vaQuerySurfaceStatus(
+		dpy: VADisplay,
+		render_target: VASurfaceID,
+		status: *mut VASurfaceStatus::Type,
+	) -> VAStatus;
 	fn vaSyncSurface(dpy: VADisplay, render_target: VASurfaceID) -> VAStatus;
 	fn vaMaxNumImageFormats(dpy: VADisplay) -> c_int;
 	fn vaQueryImageFormats(dpy: VADisplay, format_list: *mut VAImageFormat, num_formats: *mut c_int) -> VAStatus;
@@ -126,15 +122,6 @@ va_api! {
 		image: *mut VAImage,
 	) -> VAStatus;
 	fn vaDestroyImage(dpy: VADisplay, image: VAImageID) -> VAStatus;
-	fn vaGetImage(
-		dpy: VADisplay,
-		surface: VASurfaceID,
-		x: c_int,
-		y: c_int,
-		width: c_uint,
-		height: c_uint,
-		image: VAImageID,
-	) -> VAStatus;
 	fn vaPutImage(
 		dpy: VADisplay,
 		surface: VASurfaceID,
@@ -148,5 +135,4 @@ va_api! {
 		dest_width: c_uint,
 		dest_height: c_uint,
 	) -> VAStatus;
-	fn vaDeriveImage(dpy: VADisplay, surface: VASurfaceID, image: *mut VAImage) -> VAStatus;
 }
