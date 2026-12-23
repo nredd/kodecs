@@ -24,7 +24,6 @@ mod buffer;
 mod config;
 mod context;
 mod display;
-mod generic_value;
 mod image;
 mod picture;
 mod surface;
@@ -32,7 +31,6 @@ mod usage_hint;
 
 // Vendored from discord/cros-codecs (BSD-3-Clause): thin VA-API H.264 encode
 // driver. kodecs-h264 parses and writes the H.264 syntax.
-mod codec;
 pub mod encode;
 
 // Written for this crate: the color space the encoder labels its stream with.
@@ -51,12 +49,9 @@ use bindings::*;
 use buffer::*;
 use config::*;
 use context::*;
-use generic_value::*;
 use picture::*;
-use surface::*;
 
 pub use bindings::{LoadError, VAEntrypoint, VAImage, VAImageFormat, VAProfile, VA_FOURCC_NV12, VA_RT_FORMAT_YUV420};
-pub use codec::Codec;
 pub use color::{Color, Matrix};
 pub use display::{Display, DrmDeviceIterator, OpenDrmDisplayError};
 pub use image::ImageMut;
@@ -65,15 +60,33 @@ pub use usage_hint::UsageHint;
 
 use std::num::NonZeroI32;
 
+/// Non-zero status constants for synthetic `VaError`s.
+pub(crate) mod va_err {
+	use std::num::NonZeroI32;
+
+	use crate::bindings;
+
+	pub(crate) const OPERATION_FAILED: NonZeroI32 =
+		NonZeroI32::new(bindings::VA_STATUS_ERROR_OPERATION_FAILED as i32).unwrap();
+	pub(crate) const ALLOCATION_FAILED: NonZeroI32 =
+		NonZeroI32::new(bindings::VA_STATUS_ERROR_ALLOCATION_FAILED as i32).unwrap();
+	pub(crate) const INVALID_BUFFER: NonZeroI32 =
+		NonZeroI32::new(bindings::VA_STATUS_ERROR_INVALID_BUFFER as i32).unwrap();
+	pub(crate) const INVALID_IMAGE: NonZeroI32 =
+		NonZeroI32::new(bindings::VA_STATUS_ERROR_INVALID_IMAGE as i32).unwrap();
+	pub(crate) const INVALID_PARAMETER: NonZeroI32 =
+		NonZeroI32::new(bindings::VA_STATUS_ERROR_INVALID_PARAMETER as i32).unwrap();
+}
+
 /// A `VAStatus` that is guaranteed to not be `VA_STATUS_SUCCESS`.
 #[derive(Debug)]
 pub struct VaError(NonZeroI32);
 
 impl VaError {
-	/// Returns an error carrying `status`, for a call libva reported as successful
-	/// whose result we cannot use.
-	fn status(status: u32) -> Self {
-		Self(NonZeroI32::new(status as i32).expect("a failure status"))
+	/// Returns an error carrying a nonzero `status`, for a call libva reported as
+	/// successful whose result we cannot use.
+	pub(crate) fn status(status: NonZeroI32) -> Self {
+		Self(status)
 	}
 
 	/// Returns the `VAStatus` of this error.
@@ -108,15 +121,14 @@ impl std::error::Error for VaError {}
 /// This can be used on the return value of any VA function returning `VAStatus` in order to
 /// convert it to a proper Rust `Result`.
 fn va_check(code: VAStatus) -> Result<(), VaError> {
-	match code as u32 {
-		bindings::VA_STATUS_SUCCESS => Ok(()),
-		// SAFETY: every status except `VA_STATUS_SUCCESS` (which is zero) is nonzero.
-		_ => Err(VaError(unsafe { NonZeroI32::new_unchecked(code) })),
+	match NonZeroI32::new(code) {
+		None => Ok(()),
+		Some(nonzero) => Err(VaError(nonzero)),
 	}
 }
 
 /// Converts `value` to the integer type a libva parameter takes, failing as an invalid
 /// parameter when it does not fit rather than passing libva a wrapped one.
 fn ffi_int<T: TryFrom<U>, U>(value: U) -> Result<T, VaError> {
-	T::try_from(value).map_err(|_| VaError::status(bindings::VA_STATUS_ERROR_INVALID_PARAMETER))
+	T::try_from(value).map_err(|_| VaError::status(va_err::INVALID_PARAMETER))
 }

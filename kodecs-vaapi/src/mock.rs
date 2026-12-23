@@ -57,6 +57,7 @@ pub(crate) enum Call {
 /// A coded buffer segment the fake maps: `size` bytes at `data`, or a null `buf` when `data` is `None`.
 pub(crate) struct Segment {
 	pub(crate) status: u32,
+	pub(crate) bit_offset: u32,
 	pub(crate) size: u32,
 	pub(crate) data: Option<Vec<u8>>,
 }
@@ -66,6 +67,7 @@ impl Segment {
 	pub(crate) fn new(status: u32, data: &[u8]) -> Self {
 		Self {
 			status,
+			bit_offset: 0,
 			size: data.len().try_into().expect("a test segment fits a u32"),
 			data: Some(data.to_vec()),
 		}
@@ -92,6 +94,12 @@ pub(crate) struct State {
 	pub(crate) fail_sync: bool,
 	/// Whether `vaPutImage` fails.
 	pub(crate) fail_put: bool,
+	/// Override for `vaQuerySurfaceAttributes` count (returns this count on the NULL query).
+	pub(crate) query_surface_attribs_count: Option<c_uint>,
+	/// Override for `vaMaxNumEntrypoints` return value.
+	pub(crate) max_entrypoints: Option<c_int>,
+	/// Override for `vaMaxNumImageFormats` return value.
+	pub(crate) max_image_formats: Option<c_int>,
 	/// Whether `vaQuerySurfaceStatus` fails.
 	pub(crate) fail_query_status: bool,
 	/// Sequence of statuses returned by `vaQuerySurfaceStatus`; repeats the last or returns `VASurfaceReady`.
@@ -106,6 +114,8 @@ pub(crate) struct State {
 	pub(crate) coded: Vec<Segment>,
 	/// Packed header data buffers captured via `vaCreateBuffer`, in creation order.
 	pub(crate) packed_data: Vec<Vec<u8>>,
+	/// Packed framerate words captured from `VAEncMiscParameterTypeFrameRate`.
+	pub(crate) framerate_params: Vec<u32>,
 	/// The calls the fake saw, in order.
 	pub(crate) calls: Vec<Call>,
 	/// What the fake keeps for itself.
@@ -124,6 +134,9 @@ impl Default for State {
 			fail_end: false,
 			fail_sync: false,
 			fail_put: false,
+			query_surface_attribs_count: None,
+			max_entrypoints: None,
+			max_image_formats: None,
 			fail_query_status: false,
 			surface_statuses: VecDeque::new(),
 			cycle_coded: false,
@@ -131,6 +144,7 @@ impl Default for State {
 			packed_headers: VA_ENC_PACKED_HEADER_SEQUENCE | VA_ENC_PACKED_HEADER_PICTURE | VA_ENC_PACKED_HEADER_SLICE,
 			coded: Vec::new(),
 			packed_data: Vec::new(),
+			framerate_params: Vec::new(),
 			calls: Vec::new(),
 			own: Own::default(),
 		}
@@ -142,6 +156,8 @@ impl Default for State {
 pub(crate) struct Own {
 	/// The chain the last `vaMapBuffer` handed out, kept in place until unmap or the next map.
 	mapped: Vec<VACodedBufferSegment>,
+	/// ID of the coded buffer currently mapped, if any.
+	mapped_coded: Option<VABufferID>,
 	/// Backing storage for returning a misaligned pointer safely.
 	misaligned: Vec<u8>,
 	next_id: u32,
@@ -300,7 +316,7 @@ pub(crate) fn context(state: State) -> (Config, std::rc::Rc<Context>, Arc<Mock>)
 		.create_config(vec![], VAProfile::VAProfileH264Main, VAEntrypoint::VAEntrypointEncSlice)
 		.expect("create a config");
 	let context = display
-		.create_context::<()>(&config, 64, 64, None, true)
+		.create_context(&config, 64, 64, None, true)
 		.expect("create a context");
 	mock.take_calls();
 	(config, context, mock)
@@ -481,10 +497,33 @@ impl VaApi for Mock {
 			"vaCreateBuffer on context {context}, which is not live"
 		);
 		if type_ == VABufferType::VAEncPackedHeaderDataBufferType && !data.is_null() {
-			let byte_len = size as usize * num_elements as usize;
+			let byte_len = (size as usize)
+				.checked_mul(num_elements as usize)
+				.expect("vaCreateBuffer size overflow");
 			// SAFETY: caller passed `size * num_elements` initialized bytes for `vaCreateBuffer`.
 			let slice = unsafe { std::slice::from_raw_parts(data.cast::<u8>(), byte_len) };
 			state.packed_data.push(slice.to_vec());
+		} else if type_ == VABufferType::VAEncMiscParameterBufferType && !data.is_null() {
+			let hdr_size = std::mem::size_of::<crate::bindings::VAEncMiscParameterBuffer>();
+			let fr_size = std::mem::size_of::<crate::bindings::VAEncMiscParameterFrameRate>();
+			if (size as usize) >= hdr_size + fr_size {
+				// SAFETY: caller passed a `MiscEncParamBuffer<T>` starting with `VAEncMiscParameterBuffer`.
+				let param_type = unsafe {
+					data.cast::<crate::bindings::VAEncMiscParameterBuffer>()
+						.read_unaligned()
+						.type_
+				};
+				if param_type == crate::bindings::VAEncMiscParameterType::VAEncMiscParameterTypeFrameRate {
+					// SAFETY: `size >= hdr_size + fr_size` and `type_` matches `VAEncMiscParameterFrameRate`.
+					let fr = unsafe {
+						data.cast::<u8>()
+							.add(hdr_size)
+							.cast::<crate::bindings::VAEncMiscParameterFrameRate>()
+							.read_unaligned()
+					};
+					state.framerate_params.push(fr.framerate);
+				}
+			}
 		}
 		let id = state.id();
 		state.calls.push(Call::CreateBuffer(id));
@@ -510,11 +549,17 @@ impl VaApi for Mock {
 			state.own.live.buffers.contains_key(&buf_id),
 			"vaMapBuffer on buffer {buf_id}, which is not live"
 		);
+		ensure!(
+			state.own.mapped_coded.is_none(),
+			"coded buffer {buf_id} mapped while {:?} is already mapped",
+			state.own.mapped_coded
+		);
 		if state.misalign_coded {
 			let len = std::mem::size_of::<VACodedBufferSegment>() + 8;
 			state.own.misaligned = vec![0u8; len];
 			// SAFETY: adding 1 byte stays within the allocated `Vec<u8>`.
 			let misaligned = unsafe { state.own.misaligned.as_mut_ptr().add(1) };
+			state.own.mapped_coded = Some(buf_id);
 			// SAFETY: libva's contract makes `pbuf` writable.
 			unsafe { pbuf.write(misaligned.cast()) };
 			return status(false);
@@ -524,6 +569,7 @@ impl VaApi for Mock {
 			.iter_mut()
 			.map(|segment| VACodedBufferSegment {
 				size: segment.size,
+				bit_offset: segment.bit_offset,
 				status: segment.status,
 				buf: segment
 					.data
@@ -547,6 +593,7 @@ impl VaApi for Mock {
 			false => base.cast(),
 		};
 		state.own.mapped = mapped;
+		state.own.mapped_coded = Some(buf_id);
 		// SAFETY: libva's contract makes `pbuf` writable.
 		unsafe { pbuf.write(head) };
 		status(false)
@@ -559,6 +606,12 @@ impl VaApi for Mock {
 			image.mapped = false;
 			return status(false);
 		}
+		ensure!(
+			state.own.mapped_coded == Some(buf_id),
+			"vaUnmapBuffer on buffer {buf_id}, mapped was {:?}",
+			state.own.mapped_coded
+		);
+		state.own.mapped_coded = None;
 		state.own.mapped.clear();
 		state.own.misaligned.clear();
 		status(false)
@@ -566,6 +619,10 @@ impl VaApi for Mock {
 
 	unsafe fn vaDestroyBuffer(&self, dpy: VADisplay, buffer_id: VABufferID) -> VAStatus {
 		let mut state = self.call(dpy, Call::DestroyBuffer(buffer_id));
+		ensure!(
+			state.own.mapped_coded != Some(buffer_id),
+			"coded buffer {buffer_id} destroyed while mapped"
+		);
 		ensure!(
 			state.own.live.buffers.remove(&buffer_id).is_some(),
 			"vaDestroyBuffer on buffer {buffer_id}, which is not live"
@@ -579,8 +636,7 @@ impl VaApi for Mock {
 	}
 
 	unsafe fn vaMaxNumEntrypoints(&self, dpy: VADisplay) -> c_int {
-		drop(self.check(dpy));
-		1
+		self.check(dpy).max_entrypoints.unwrap_or(1)
 	}
 
 	unsafe fn vaQueryConfigEntrypoints(
@@ -609,9 +665,14 @@ impl VaApi for Mock {
 		attrib_list: *mut VAConfigAttrib,
 		num_attribs: c_int,
 	) -> VAStatus {
+		ensure!(num_attribs >= 0, "negative num_attribs {num_attribs}");
 		let state = self.check(dpy);
-		// SAFETY: caller passed `num_attribs` valid `VAConfigAttrib` entries.
-		let attribs = unsafe { std::slice::from_raw_parts_mut(attrib_list, num_attribs as usize) };
+		let attribs = if num_attribs == 0 {
+			&mut [][..]
+		} else {
+			// SAFETY: caller passed `num_attribs` valid `VAConfigAttrib` entries.
+			unsafe { std::slice::from_raw_parts_mut(attrib_list, num_attribs as usize) }
+		};
 		for attrib in attribs {
 			attrib.value = match attrib.type_ {
 				VAConfigAttribType::VAConfigAttribRateControl => VA_RC_CBR,
@@ -629,7 +690,14 @@ impl VaApi for Mock {
 		attrib_list: *mut VASurfaceAttrib,
 		num_attribs: *mut c_uint,
 	) -> VAStatus {
-		drop(self.check(dpy));
+		let state = self.check(dpy);
+		if let Some(override_count) = state.query_surface_attribs_count {
+			if attrib_list.is_null() {
+				// SAFETY: libva's contract makes `num_attribs` writable.
+				unsafe { num_attribs.write(override_count) };
+				return status(false);
+			}
+		}
 		let entries = [
 			VASurfaceAttrib {
 				type_: VASurfaceAttribType::VASurfaceAttribMinWidth,
@@ -705,6 +773,7 @@ impl VaApi for Mock {
 		buffers: *mut VABufferID,
 		num_buffers: c_int,
 	) -> VAStatus {
+		ensure!(num_buffers >= 0, "negative num_buffers {num_buffers}");
 		let ids = match num_buffers {
 			0 => &[][..],
 			// SAFETY: libva's contract makes `num_buffers` IDs at `buffers` readable.
@@ -788,8 +857,7 @@ impl VaApi for Mock {
 	}
 
 	unsafe fn vaMaxNumImageFormats(&self, dpy: VADisplay) -> c_int {
-		drop(self.check(dpy));
-		1
+		self.check(dpy).max_image_formats.unwrap_or(1)
 	}
 
 	unsafe fn vaQueryImageFormats(
@@ -856,10 +924,10 @@ impl VaApi for Mock {
 		_dest_height: c_uint,
 	) -> VAStatus {
 		let mut state = self.call(dpy, Call::PutImage(surface, image));
-		ensure!(
-			state.own.live.images.contains_key(&image),
-			"vaPutImage from image {image}, which is not live"
-		);
+		match state.own.live.images.get(&image) {
+			Some(img) => ensure!(!img.mapped, "vaPutImage called while image {image} is mapped"),
+			None => ensure!(false, "vaPutImage from image {image}, which is not live"),
+		}
 		if state.fail_put {
 			return status(true);
 		}

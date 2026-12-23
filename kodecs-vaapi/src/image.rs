@@ -8,11 +8,11 @@ use std::time::Duration;
 
 use crate::bindings;
 use crate::ffi_int;
-use crate::surface::{sync_surface_with_timeout, SyncError};
+use crate::surface::{sync_surface, sync_surface_with_timeout, SyncError};
 use crate::va_check;
+use crate::va_err;
 use crate::Display;
 use crate::Surface;
-use crate::SurfaceMemoryDescriptor;
 use crate::VaError;
 
 /// A `VAImage` libva created, destroyed on drop.
@@ -61,8 +61,7 @@ impl Mapping {
 				.api()
 				.vaMapBuffer(created.display.handle(), created.image.buf, &mut addr)
 		})?;
-		let len = usize::try_from(created.image.data_size)
-			.map_err(|_| VaError::status(bindings::VA_STATUS_ERROR_INVALID_IMAGE));
+		let len = usize::try_from(created.image.data_size).map_err(|_| VaError::status(va_err::INVALID_IMAGE));
 		let mapping = Self {
 			created,
 			data: addr.cast(),
@@ -74,15 +73,14 @@ impl Mapping {
 		// mapping we cannot use.
 		let image = &mapping.created.image;
 		let Ok(len) = len else {
-			return Err(VaError::status(bindings::VA_STATUS_ERROR_INVALID_IMAGE));
+			return Err(VaError::status(va_err::INVALID_IMAGE));
 		};
 		if mapping.data.is_null()
 			|| len > isize::MAX as usize
-			|| !(mapping.data as usize).is_multiple_of(std::mem::align_of::<MaybeUninit<u8>>())
 			|| u32::from(image.width) < display_resolution.0
 			|| u32::from(image.height) < display_resolution.1
 		{
-			return Err(VaError::status(bindings::VA_STATUS_ERROR_INVALID_IMAGE));
+			return Err(VaError::status(va_err::INVALID_IMAGE));
 		}
 		Ok(mapping)
 	}
@@ -150,14 +148,14 @@ fn create(
 /// An image unmaps and destroys itself only before its surface is destroyed:
 ///
 /// ```compile_fail,E0505
-/// fn destroy_first(mut surface: kodecs_vaapi::Surface<()>, format: kodecs_vaapi::VAImageFormat) {
+/// fn destroy_first(mut surface: kodecs_vaapi::Surface, format: kodecs_vaapi::VAImageFormat) {
 ///     let _write = kodecs_vaapi::ImageMut::create_uninitialized(&mut surface, format).unwrap();
 ///     drop(surface);
 /// }
 /// ```
 ///
 /// ```compile_fail,E0499
-/// fn alias(surface: &mut kodecs_vaapi::Surface<()>, format: kodecs_vaapi::VAImageFormat) {
+/// fn alias(surface: &mut kodecs_vaapi::Surface, format: kodecs_vaapi::VAImageFormat) {
 ///     let first = kodecs_vaapi::ImageMut::create_uninitialized(surface, format).unwrap();
 ///     let second = kodecs_vaapi::ImageMut::create_uninitialized(surface, format).unwrap();
 ///     drop((first, second));
@@ -178,10 +176,7 @@ impl<'a> ImageMut<'a> {
 	///
 	/// Write every pixel [`put`](Self::put) should not leave unspecified: it
 	/// copies the image's top-left area, the surface's size, into the surface.
-	pub fn create_uninitialized<D: SurfaceMemoryDescriptor>(
-		surface: &'a mut Surface<D>,
-		format: bindings::VAImageFormat,
-	) -> Result<Self, VaError> {
+	pub fn create_uninitialized(surface: &'a mut Surface, format: bindings::VAImageFormat) -> Result<Self, VaError> {
 		let size = surface.size();
 		let created = create(surface.display(), format, size)?;
 		Ok(Self {
@@ -202,26 +197,30 @@ impl<'a> ImageMut<'a> {
 	/// Writing through this slice avoids materializing `&mut [u8]` over
 	/// uninitialized driver memory.
 	pub fn as_uninit_mut(&mut self) -> &mut [MaybeUninit<u8>] {
-		// SAFETY: `Mapping::new` verified `data` is non-null, aligned for `MaybeUninit<u8>`,
-		// and `len <= isize::MAX`. The buffer stays mapped for `len` bytes while `self` lives,
-		// and `&mut self` guarantees unique access.
+		// SAFETY: `Mapping::new` verified `data` is non-null and `len <= isize::MAX`.
+		// `MaybeUninit<u8>` has alignment 1. The buffer stays mapped for `len` bytes
+		// while `self` lives, and `&mut self` guarantees unique access.
 		unsafe { std::slice::from_raw_parts_mut(self.mapping.data, self.mapping.len) }
 	}
 
-	/// Copies the image into its surface with `vaPutImage`, returning once the
-	/// surface holds it.
-	pub fn put(self) -> Result<(), VaError> {
-		self.put_with_timeout(None).map_err(|err| match err {
-			SyncError::Va(va) => va,
-			SyncError::Timeout(_) | SyncError::Skipped | SyncError::UnknownStatus(_) => {
-				unreachable!("unbounded sync does not poll vaQuerySurfaceStatus")
-			}
-		})
+	/// Copies the image into its surface with `vaPutImage` and waits for completion.
+	pub fn put(mut self) -> Result<(), VaError> {
+		self.submit_put()?;
+		sync_surface(&self.mapping.created.display, self.surface_id)
 	}
 
 	/// Copies the image into its surface with `vaPutImage`, waiting for the
 	/// upload to finish using `sync_timeout` when provided.
 	pub(crate) fn put_with_timeout(mut self, sync_timeout: Option<Duration>) -> Result<(), SyncError> {
+		self.submit_put()?;
+		let display = &self.mapping.created.display;
+		match sync_timeout {
+			None => sync_surface(display, self.surface_id).map_err(SyncError::Va),
+			Some(timeout) => sync_surface_with_timeout(display, self.surface_id, timeout),
+		}
+	}
+
+	fn submit_put(&mut self) -> Result<(), VaError> {
 		// libva requires the buffer unmapped before the driver reads it.
 		self.mapping.unmap()?;
 		let display = &self.mapping.created.display;
@@ -242,10 +241,7 @@ impl<'a> ImageMut<'a> {
 				width,
 				height,
 			)
-		})?;
-		// The copy may still be in flight, and the borrow ends with `self`, so
-		// nothing after would know to wait for it.
-		sync_surface_with_timeout(display, self.surface_id, sync_timeout)
+		})
 	}
 }
 

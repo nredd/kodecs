@@ -47,6 +47,7 @@ fn a_segment_without_its_bytes_fails_and_unmaps() {
 			Segment::new(0, b"ab"),
 			Segment {
 				status: 0,
+				bit_offset: 0,
 				size: 4,
 				data: None,
 			},
@@ -59,6 +60,28 @@ fn a_segment_without_its_bytes_fails_and_unmaps() {
 
 	let Err(err) = MappedCodedBuffer::new(&mut coded) else {
 		panic!("a null segment of four bytes must fail the map");
+	};
+	assert_eq!(err.va_status(), VA_STATUS_ERROR_INVALID_BUFFER as i32);
+	assert_eq!(mock.take_calls(), [Call::MapBuffer(id), Call::UnmapBuffer(id)]);
+}
+
+#[test]
+fn a_segment_with_nonzero_bit_offset_fails_and_unmaps() {
+	let (_config, context, mock) = context(State {
+		coded: vec![Segment {
+			status: 0,
+			bit_offset: 1,
+			size: 2,
+			data: Some(vec![0, 1]),
+		}],
+		..Default::default()
+	});
+	let mut coded = context.create_enc_coded(1024).expect("create a coded buffer");
+	let id = coded.id();
+	mock.take_calls();
+
+	let Err(err) = MappedCodedBuffer::new(&mut coded) else {
+		panic!("a segment with nonzero bit_offset must fail the map");
 	};
 	assert_eq!(err.va_status(), VA_STATUS_ERROR_INVALID_BUFFER as i32);
 	assert_eq!(mock.take_calls(), [Call::MapBuffer(id), Call::UnmapBuffer(id)]);

@@ -51,6 +51,7 @@ use tracing::error;
 use crate::bindings;
 use crate::ffi_int;
 use crate::va_check;
+use crate::va_err;
 use crate::Context;
 use crate::VaError;
 
@@ -82,7 +83,14 @@ impl Buffer {
 			BufferType::EncMiscParameter(EncMiscParameter::RateControl(wrapper)) => one(wrapper.inner_mut()),
 			BufferType::EncMiscParameter(EncMiscParameter::Hrd(wrapper)) => one(wrapper.inner_mut()),
 			BufferType::EncPackedHeaderParameter(wrapper) => one(wrapper.inner_mut()),
-			BufferType::EncPackedHeaderData(data) => (data.as_mut_ptr().cast(), data.len(), 1),
+			BufferType::EncPackedHeaderData(data) => {
+				let ptr = if data.is_empty() {
+					std::ptr::null_mut()
+				} else {
+					data.as_mut_ptr().cast()
+				};
+				(ptr, data.len(), 1)
+			}
 		};
 
 		let display = context.display();
@@ -228,13 +236,9 @@ pub struct MappedCodedBuffer<'p> {
 
 impl<'p> MappedCodedBuffer<'p> {
 	/// Maps a `VAEncCodedBufferType` buffer, validating segment count, alignment,
-	/// pointer validity, and total byte count against `buffer.capacity()`.
+	/// `bit_offset`, pointer validity, and total byte count against `buffer.capacity()`.
 	pub fn new(buffer: &'p mut EncCodedBuffer) -> Result<Self, VaError> {
-		Self::new_with_limit(buffer, buffer.capacity())
-	}
-
-	/// Maps a `VAEncCodedBufferType` buffer, capping total bytes at `max_bytes`.
-	pub(crate) fn new_with_limit(buffer: &'p mut EncCodedBuffer, max_bytes: usize) -> Result<Self, VaError> {
+		let max_bytes = buffer.capacity();
 		let mut addr = std::ptr::null_mut();
 		let display = buffer.buffer.context.display();
 		// SAFETY: `buffer` is a valid coded buffer of `display`, and the exclusive borrow
@@ -250,24 +254,26 @@ impl<'p> MappedCodedBuffer<'p> {
 		let mut count: usize = 0;
 		while !addr.is_null() {
 			if count >= MAX_CODED_SEGMENTS {
-				return Err(VaError::status(bindings::VA_STATUS_ERROR_INVALID_BUFFER));
+				return Err(VaError::status(va_err::INVALID_BUFFER));
 			}
 			if !(addr as usize).is_multiple_of(std::mem::align_of::<bindings::VACodedBufferSegment>()) {
-				return Err(VaError::status(bindings::VA_STATUS_ERROR_INVALID_BUFFER));
+				return Err(VaError::status(va_err::INVALID_BUFFER));
 			}
 			// SAFETY: `addr` is non-null, properly aligned for `VACodedBufferSegment`, and
 			// libva guarantees mapped segment headers remain valid until `vaUnmapBuffer`.
 			let segment: &bindings::VACodedBufferSegment = unsafe { &*addr.cast::<bindings::VACodedBufferSegment>() };
 
-			let size =
-				usize::try_from(segment.size).map_err(|_| VaError::status(bindings::VA_STATUS_ERROR_INVALID_BUFFER))?;
+			if segment.bit_offset != 0 {
+				return Err(VaError::status(va_err::INVALID_BUFFER));
+			}
+			let size = usize::try_from(segment.size).map_err(|_| VaError::status(va_err::INVALID_BUFFER))?;
 			if size > isize::MAX as usize || (size != 0 && segment.buf.is_null()) {
-				return Err(VaError::status(bindings::VA_STATUS_ERROR_INVALID_BUFFER));
+				return Err(VaError::status(va_err::INVALID_BUFFER));
 			}
 			total_bytes = total_bytes
 				.checked_add(size)
 				.filter(|&sum| sum <= max_bytes)
-				.ok_or_else(|| VaError::status(bindings::VA_STATUS_ERROR_INVALID_BUFFER))?;
+				.ok_or_else(|| VaError::status(va_err::INVALID_BUFFER))?;
 			mapped
 				.segments
 				.push((segment.status, segment.buf.cast_const().cast(), size));
@@ -285,7 +291,7 @@ impl<'p> MappedCodedBuffer<'p> {
 			status,
 			buf: match size {
 				0 => &[],
-				// SAFETY: `new_with_limit` verified `data` is non-null and `size <= isize::MAX`,
+				// SAFETY: `new` verified `data` is non-null and `size <= isize::MAX`,
 				// libva keeps the segment mapped until `self` drops, and the slice borrows `self`.
 				_ => unsafe { std::slice::from_raw_parts(data, size) },
 			},
@@ -296,7 +302,7 @@ impl<'p> MappedCodedBuffer<'p> {
 impl Drop for MappedCodedBuffer<'_> {
 	fn drop(&mut self) {
 		let display = self.buffer.buffer.context.display();
-		// SAFETY: `new_with_limit` mapped the buffer, and no segment borrowed from `self` outlives it.
+		// SAFETY: `new` mapped the buffer, and no segment borrowed from `self` outlives it.
 		let status = va_check(unsafe { display.api().vaUnmapBuffer(display.handle(), self.buffer.id()) });
 
 		if let Err(e) = status {

@@ -4,7 +4,6 @@ version = "0.5.3"
 description = "H.264 bitstream parsing and writing"
 authors = ["Luke Curley <kixelated@gmail.com>"]
 readme = "README.md"
-exclude = ["fuzz", "verify"]
 keywords = ["h264", "avc", "bitstream", "parser", "sps"]
 categories = ["multimedia::video", "parser-implementations", "encoding"]
 edition.workspace = true

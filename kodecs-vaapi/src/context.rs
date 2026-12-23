@@ -15,7 +15,6 @@ use crate::va_check;
 use crate::Config;
 use crate::EncCodedBuffer;
 use crate::Surface;
-use crate::SurfaceMemoryDescriptor;
 use crate::VaError;
 
 /// A VA context for a particular [`Display`].
@@ -27,12 +26,12 @@ pub struct Context {
 impl Context {
 	/// Creates a Context by wrapping around a `vaCreateContext` call. This is just a helper for
 	/// [`Display::create_context`].
-	pub(crate) fn new<D: SurfaceMemoryDescriptor>(
+	pub(crate) fn new(
 		display: Display,
 		config: &Config,
 		coded_width: u32,
 		coded_height: u32,
-		surfaces: Option<&Vec<Surface<D>>>,
+		surfaces: Option<&[Surface]>,
 		progressive: bool,
 	) -> Result<Rc<Self>, VaError> {
 		let mut context_id = 0;
@@ -44,12 +43,18 @@ impl Context {
 
 		let mut render_targets = match surfaces {
 			Some(surfaces) => Surface::as_id_vec(surfaces),
-			None => Default::default(),
+			None => Vec::new(),
+		};
+		let targets_ptr = if render_targets.is_empty() {
+			std::ptr::null_mut()
+		} else {
+			render_targets.as_mut_ptr()
 		};
 
 		// SAFETY: `display` is a valid initialized `VADisplay`, `config` is a valid `VAConfig`
-		// of `display`, `render_targets` is valid for its length (empty slice when `None`),
-		// and `context_id` is writable.
+		// of `display`, `targets_ptr` is null when `render_targets` is empty (valid when
+		// `num_render_targets == 0`) or valid for `render_targets.len()` IDs, and `context_id`
+		// is writable.
 		va_check(unsafe {
 			display.api().vaCreateContext(
 				display.handle(),
@@ -57,7 +62,7 @@ impl Context {
 				ffi_int(coded_width)?,
 				ffi_int(coded_height)?,
 				flags,
-				render_targets.as_mut_ptr(),
+				targets_ptr,
 				ffi_int(render_targets.len())?,
 				&mut context_id,
 			)
@@ -84,7 +89,7 @@ impl Context {
 		Buffer::new(Rc::clone(self), type_)
 	}
 
-	/// Create a new buffer of type `type_`.
+	/// Create a new coded bitstream buffer of `size` bytes.
 	pub fn create_enc_coded(self: &Rc<Self>, size: usize) -> Result<EncCodedBuffer, VaError> {
 		EncCodedBuffer::new(Rc::clone(self), size)
 	}

@@ -30,6 +30,8 @@ mod generated {
 
 pub use generated::*;
 
+mod layout;
+
 use std::sync::OnceLock;
 
 /// Failure to open libva or resolve a symbol the crate calls.
@@ -55,10 +57,15 @@ fn load_error(error: libloading::Error) -> LoadError {
 	LoadError { reason }
 }
 
-fn load_with<'a>(slot: &'a OnceLock<Table>, path: &str) -> Result<&'a Va, LoadError> {
+/// # Safety
+///
+/// `path` must name a trusted shared library (or nonexistent path) whose load-time
+/// initializers have no preconditions and which remains valid for the lifetime of the
+/// process once opened.
+unsafe fn load_with<'a>(slot: &'a OnceLock<Table>, path: &str) -> Result<&'a Va, LoadError> {
 	slot.get_or_init(|| {
-		// SAFETY: the path names libva, whose initializers have no preconditions, and the
-		// table owns the library for as long as its symbols are reachable.
+		// SAFETY: upheld by caller; the table owns the loaded library for as long as its
+		// symbols are reachable.
 		unsafe { Va::new(path) }.map_err(load_error)
 	})
 	.as_ref()
@@ -73,7 +80,9 @@ fn load_with<'a>(slot: &'a OnceLock<Table>, path: &str) -> Result<&'a Va, LoadEr
 /// that lacks one fails now, and a caller on a libva-less host can fall back to
 /// another encoder instead of aborting.
 pub(crate) fn load() -> Result<&'static Va, LoadError> {
-	load_with(&VA, "libva-drm.so.2")
+	// SAFETY: `"libva-drm.so.2"` is the system libva DRM SONAME; its initializers have
+	// no preconditions and the `OnceLock` keeps the loaded library alive permanently.
+	unsafe { load_with(&VA, "libva-drm.so.2") }
 }
 
 /// Returns the symbol table if an earlier [`load`] succeeded, without loading it.

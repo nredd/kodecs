@@ -64,6 +64,21 @@ fn refuses_driver_without_packed_sps_and_pps() {
 }
 
 #[test]
+fn zero_framerate_clamps_misc_param_to_one() {
+	let (display, mock) = Mock::open(State {
+		coded: vec![Segment::new(0, &[0, 0, 0, 1, 0x65, 0x88])],
+		..Default::default()
+	});
+	let config = Config {
+		framerate: 0,
+		..encode_config(64, 64, 2_000_000, 30)
+	};
+	let mut encoder = Encoder::open_with_display(config, display).expect("open mock encoder");
+	encoder.encode_nv12(&frame(), true).expect("encode succeeds");
+	assert_eq!(mock.state().framerate_params, [(1 << 16) | 1]);
+}
+
+#[test]
 fn encoder_drops_resources_in_va_api_order() {
 	let (encoder, mock) = mock_encoder(State::default(), None);
 	let _ = mock.take_calls();
@@ -261,7 +276,7 @@ fn empty_and_corrupt_coded_output_poison_encoder() {
 }
 
 #[test]
-fn sync_timeout_transitions_timeout_skipped_and_error() {
+fn sync_timeout_transitions_timeout_skipped_unknown_and_error() {
 	let (mut encoder, _mock) = mock_encoder(
 		State {
 			surface_statuses: VecDeque::from([VASurfaceStatus::VASurfaceRendering, VASurfaceStatus::VASurfaceReady]),
@@ -292,6 +307,17 @@ fn sync_timeout_transitions_timeout_skipped_and_error() {
 		Some(Duration::from_secs(1)),
 	);
 	assert!(encoder.encode_nv12(&frame(), true).is_err());
+	assert_poisoned(&mut encoder);
+
+	let (mut encoder, _mock) = mock_encoder(
+		State {
+			surface_statuses: VecDeque::from([0xdead]),
+			..Default::default()
+		},
+		Some(Duration::from_secs(1)),
+	);
+	let err = encoder.encode_nv12(&frame(), true).expect_err("unknown status");
+	assert!(err.to_string().contains("unknown VASurfaceStatus"), "{err}");
 	assert_poisoned(&mut encoder);
 
 	let (mut encoder, _mock) = mock_encoder(

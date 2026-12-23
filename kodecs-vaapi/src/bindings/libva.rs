@@ -169,6 +169,7 @@ impl<T> ::std::fmt::Debug for __IncompleteArrayField<T> {
 #[doc = " Return status type from functions */\n/** Values for the return status"]
 pub const VA_STATUS_SUCCESS: u32 = 0;
 pub const VA_STATUS_ERROR_OPERATION_FAILED: u32 = 1;
+pub const VA_STATUS_ERROR_ALLOCATION_FAILED: u32 = 2;
 pub const VA_STATUS_ERROR_INVALID_BUFFER: u32 = 7;
 pub const VA_STATUS_ERROR_INVALID_IMAGE: u32 = 8;
 pub const VA_STATUS_ERROR_INVALID_PARAMETER: u32 = 18;
@@ -209,8 +210,6 @@ pub const VA_PROGRESSIVE: u32 = 1;
 pub const VA_PICTURE_H264_INVALID: u32 = 1;
 pub const VA_PICTURE_H264_SHORT_TERM_REFERENCE: u32 = 8;
 pub const VA_CODED_BUF_STATUS_SLICE_OVERFLOW_MASK: u32 = 512;
-pub const VA_CODED_BUF_STATUS_BITRATE_OVERFLOW: u32 = 1024;
-pub const VA_CODED_BUF_STATUS_BITRATE_HIGH: u32 = 2048;
 pub const VA_CODED_BUF_STATUS_FRAME_SIZE_OVERFLOW: u32 = 4096;
 pub const VA_CODED_BUF_STATUS_BAD_BITSTREAM: u32 = 32768;
 #[doc = " @name vaExportSurfaceHandle() flags\n\n @{\n/\n/** Export surface to be read by external API."]

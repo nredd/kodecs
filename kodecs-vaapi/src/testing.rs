@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use crate::{Codec, Display};
+use crate::Display;
 
 /// The render node every hardware test opens, from `KODECS_VAAPI_DEVICE`.
 pub fn device() -> PathBuf {
@@ -23,7 +23,6 @@ pub fn display() -> Display {
 /// An H.264 configuration at 30 fps with the default QP range, the color a decoder assumes, and no node named.
 pub fn encode_config(width: u32, height: u32, bitrate: u32, gop: u32) -> crate::encode::Config {
 	crate::encode::Config {
-		codec: Codec::H264,
 		width,
 		height,
 		framerate: 30,
@@ -56,17 +55,16 @@ pub fn nv12_frame(width: u32, height: u32, step: u32) -> Vec<u8> {
 }
 
 /// Returns a temporary file path unique to this call.
-pub fn temp_path(codec: Codec) -> PathBuf {
+pub fn temp_path() -> PathBuf {
 	static NEXT: AtomicU32 = AtomicU32::new(0);
 	let index = NEXT.fetch_add(1, Ordering::Relaxed);
-	let _ = codec;
 	std::env::temp_dir().join(format!("kodecs-vaapi-{}-{index}.264", std::process::id()))
 }
 
 /// Decodes an H.264 elementary stream with ffmpeg's software decoder into packed NV12
 /// pictures, one after another.
-pub fn ffmpeg_decode(codec: Codec, stream: &[u8]) -> Vec<u8> {
-	let path = temp_path(codec);
+pub fn ffmpeg_decode(stream: &[u8]) -> Vec<u8> {
+	let path = temp_path();
 	std::fs::write(&path, stream).expect("write the elementary stream");
 	let output = Command::new("ffmpeg")
 		.args(["-v", "error", "-i"])
