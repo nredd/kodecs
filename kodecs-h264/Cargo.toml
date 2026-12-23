@@ -1,10 +1,9 @@
 [package]
 name = "kodecs-h264"
 version = "0.5.3"
-description = "H.264 bitstream parsing and writing (NAL units, SPS with VUI and HRD, PPS, and slice headers), a High profile decoder, and a Constrained Baseline encoder"
+description = "H.264 bitstream parsing and writing"
 authors = ["Luke Curley <kixelated@gmail.com>"]
 readme = "README.md"
-exclude = ["fuzz", "verify"]
 keywords = ["h264", "avc", "bitstream", "parser", "sps"]
 categories = ["multimedia::video", "parser-implementations", "encoding"]
 edition.workspace = true
@@ -12,23 +11,8 @@ license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
 
-[features]
-default = ["decode", "encode"]
-# The decoder; without it the crate is the syntax alone.
-decode = []
-# The encoder, which predicts and reconstructs with the decoder's kernels.
-encode = ["decode"]
-# Names the decoder's kernels, for kodecs-h264-harness's conformance tests and kernel benchmarks:
-# the `internals` module, which no semver promise covers. Off by default; it reads the encoder's
-# CAVLC writer, so it needs `encode`.
-internals = ["encode"]
-
 [dependencies]
 thiserror = "2"
-
-[[test]]
-name = "order"
-required-features = ["decode"]
 
 [lints]
 workspace = true

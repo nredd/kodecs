@@ -16,13 +16,13 @@ use thiserror::Error;
 
 use crate::api::VaApi;
 use crate::bindings;
-use crate::config::Config;
+use crate::config::{Config, MAX_QUERY_COUNT};
 use crate::context::Context;
 use crate::ffi_int;
 use crate::surface::Surface;
 use crate::va_check;
+use crate::va_err;
 use crate::LoadError;
-use crate::SurfaceMemoryDescriptor;
 use crate::UsageHint;
 use crate::VaError;
 
@@ -64,15 +64,6 @@ impl Iterator for DrmDeviceIterator {
 }
 
 /// Opens the first render node whose driver passes `probe`, returning the node with its display.
-///
-/// A machine with more than one GPU numbers its render nodes in probe order,
-/// so the one a caller needs is not reliably `renderD128`: on a laptop with an
-/// NVIDIA and an Intel GPU, either can come first, and only one may offer the
-/// entrypoint the caller wants.
-///
-/// # Errors
-///
-/// Fails when no node passes, naming each node tried and why it was passed over.
 pub(crate) fn open_first(probe: impl Fn(&Display) -> anyhow::Result<()>) -> anyhow::Result<(PathBuf, Display)> {
 	let mut refused = Vec::new();
 	for node in DrmDeviceIterator::default() {
@@ -92,15 +83,8 @@ pub(crate) fn open_first(probe: impl Fn(&Display) -> anyhow::Result<()>) -> anyh
 
 /// A VADisplay opened over DRM.
 ///
-/// A Display is the starting point to using libva. This struct is essentially a safe wrapper over
-/// `VADisplay`, from which [`Surface`]s can be allocated with [`Display::create_surfaces`].
-///
-/// Although libva offers several ways to create a display, this struct currently only supports
-/// opening through DRM. It may be extended to support other display types (X11, Wayland) in the
-/// future.
-///
-/// Cloning is cheap and shares the one `VADisplay`, which libva terminates when the last clone
-/// and the last surface, config, or context made from it drop.
+/// Cloning is cheap and shares the one `VADisplay`, which libva terminates when
+/// the last clone and the last surface, config, or context made from it drop.
 #[derive(Clone)]
 pub struct Display(Arc<Inner>);
 
@@ -137,8 +121,6 @@ impl Display {
 	///
 	/// `path` is the path to a DRM device that supports VAAPI, e.g. `/dev/dri/renderD128`.
 	pub fn open_drm_display<P: AsRef<Path>>(path: P) -> Result<Self, OpenDrmDisplayError> {
-		// dlopen libva up front so a libva-less host fails here (and the caller
-		// falls back) instead of panicking on the first va* call below.
 		let api = bindings::load().map_err(OpenDrmDisplayError::LibvaUnavailable)?;
 		Self::open_with(Arc::new(api), path.as_ref())
 	}
@@ -151,8 +133,8 @@ impl Display {
 			.open(path)
 			.map_err(OpenDrmDisplayError::DeviceOpen)?;
 
-		// Safe because fd represents a valid file descriptor and the pointer is checked for
-		// NULL afterwards.
+		// SAFETY: `fd` is a valid open file descriptor owned by `file`, and the returned
+		// pointer is checked for NULL immediately below.
 		let display = unsafe { api.vaGetDisplayDRM(file.as_raw_fd()) };
 		if display.is_null() {
 			return Err(OpenDrmDisplayError::VaGetDisplayDrm);
@@ -160,13 +142,9 @@ impl Display {
 
 		let mut major = 0i32;
 		let mut minor = 0i32;
-		// Safe because we ensure that the display is valid (i.e not NULL) before calling
-		// vaInitialize.
+		// SAFETY: `display` is non-null, and `major`/`minor` are valid writable `c_int` pointers.
 		if let Err(err) = va_check(unsafe { api.vaInitialize(display, &mut major, &mut minor) }) {
-			// `vaGetDisplayDRM` allocated the display, which only `vaTerminate` frees, even
-			// uninitialized: without it, probing every render node leaks one per node that
-			// is not VA-API's. The DRM fd closes after, as `file` drops.
-			// Safe because `display` is the non-null display above, terminated only here.
+			// SAFETY: `display` is the non-null display above, terminated only here.
 			unsafe { api.vaTerminate(display) };
 			return Err(OpenDrmDisplayError::VaInitialize(err));
 		}
@@ -178,19 +156,12 @@ impl Display {
 	}
 
 	/// Opens the first device that succeeds and returns its `Display`.
-	///
-	/// If an error occurs on a given device, it is ignored and the next one is tried until one
-	/// succeeds or we reach the end of the iterator.
 	pub fn open() -> Option<Self> {
-		let devices = DrmDeviceIterator::default();
-
-		// Try all the DRM devices until one succeeds.
-		for device in devices {
+		for device in DrmDeviceIterator::default() {
 			if let Ok(display) = Self::open_drm_display(device) {
 				return Some(display);
 			}
 		}
-
 		None
 	}
 
@@ -204,31 +175,21 @@ impl Display {
 		self.0.handle
 	}
 
-	/// Whether `self` and `other` are clones of the same opened display, which a surface must share to move between them.
+	/// Whether `self` and `other` are clones of the same opened display.
 	pub fn ptr_eq(&self, other: &Self) -> bool {
 		Arc::ptr_eq(&self.0, &other.0)
 	}
 
-	/// Queries supported profiles by this display by wrapping `vaQueryConfigProfiles`.
-	pub fn query_config_profiles(&self) -> Result<Vec<bindings::VAProfile::Type>, VaError> {
-		// Safe because `self` represents a valid VADisplay.
-		let max = unsafe { self.api().vaMaxNumProfiles(self.handle()) };
-		// Safe because `self` represents a valid `VADisplay` and `query` passes a buffer of `max`.
-		query(max, |profiles, num| unsafe {
-			self.api().vaQueryConfigProfiles(self.handle(), profiles, num)
-		})
-	}
-
 	/// Returns the driver identification string from `vaQueryVendorString` in the vendor's format.
 	pub fn query_vendor_string(&self) -> std::result::Result<String, &'static str> {
-		// Safe because `self` represents a valid VADisplay.
+		// SAFETY: `self` represents a valid initialized `VADisplay`.
 		let vendor_string = unsafe { self.api().vaQueryVendorString(self.handle()) };
 
 		if vendor_string.is_null() {
 			return Err("vaQueryVendorString() returned NULL");
 		}
 
-		// Safe because we check the whether the vendor_String pointer is NULL
+		// SAFETY: `vendor_string` was checked non-null and libva returns a NUL-terminated static string.
 		Ok(unsafe { CStr::from_ptr(vendor_string) }.to_string_lossy().to_string())
 	}
 
@@ -237,28 +198,25 @@ impl Display {
 		&self,
 		profile: bindings::VAProfile::Type,
 	) -> Result<Vec<bindings::VAEntrypoint::Type>, VaError> {
-		// Safe because `self` represents a valid VADisplay.
+		// SAFETY: `self` represents a valid initialized `VADisplay`.
 		let max = unsafe { self.api().vaMaxNumEntrypoints(self.handle()) };
-		// Safe because `self` represents a valid VADisplay and `query` passes a buffer of `max`.
+		// SAFETY: `self` represents a valid initialized `VADisplay`, and `query` allocates
+		// and passes a zero-initialized writable buffer of `max` entries along with `num`.
 		query(max, |entrypoints, num| unsafe {
 			self.api()
 				.vaQueryConfigEntrypoints(self.handle(), profile, entrypoints, num)
 		})
 	}
 
-	/// Writes attributes for a given `profile`/`entrypoint` pair into `attributes`. Wrapper over
-	/// `vaGetConfigAttributes`.
-	///
-	/// Entries of `attributes` must have their `type_` member initialized to the desired attribute
-	/// to retrieve.
+	/// Writes attributes for a given `profile`/`entrypoint` pair into `attributes`.
 	pub(crate) fn get_config_attributes(
 		&self,
 		profile: bindings::VAProfile::Type,
 		entrypoint: bindings::VAEntrypoint::Type,
 		attributes: &mut [bindings::VAConfigAttrib],
 	) -> Result<(), VaError> {
-		// Safe because `self` represents a valid VADisplay. The slice length is passed to the C
-		// function, so it is impossible to write past the end of the slice's storage by mistake.
+		// SAFETY: `self` represents a valid initialized `VADisplay`, and `attributes` is passed
+		// with its exact length converted via `ffi_int`.
 		va_check(unsafe {
 			self.api().vaGetConfigAttributes(
 				self.handle(),
@@ -270,72 +228,32 @@ impl Display {
 		})
 	}
 
-	/// Creates `Surface`s by wrapping around a `vaCreateSurfaces` call.
-	///
-	/// The number of surfaces created will be equal to the length of `descriptors`.
-	///
-	/// # Arguments
-	///
-	/// * `rt_format` - The desired surface format. See `VA_RT_FORMAT_*`
-	/// * `va_fourcc` - The desired pixel format (optional). See `VA_FOURCC_*`
-	/// * `width` - Width for the create surfaces
-	/// * `height` - Height for the created surfaces
-	/// * `usage_hint` - Optional hint of intended usage to optimize allocation (e.g. tiling)
-	/// * `descriptors` - Memory descriptors used as surface memory backing.
-	///
-	/// # Return value
-	///
-	/// Returns as many surfaces as the length of `descriptors`.
-	///
-	/// Note that the `descriptors`'s ownership is irrevocably given to the surfaces, and that in
-	/// case of error the `descriptors` will be destroyed. Make sure to duplicate the descriptors
-	/// if you need something outside of libva to access them.
-	pub fn create_surfaces<D: SurfaceMemoryDescriptor>(
+	/// Creates `count` driver-allocated `Surface`s via `vaCreateSurfaces`.
+	pub fn create_surfaces(
 		&self,
 		rt_format: u32,
 		va_fourcc: Option<u32>,
 		width: u32,
 		height: u32,
 		usage_hint: Option<UsageHint>,
-		descriptors: Vec<D>,
-	) -> Result<Vec<Surface<D>>, VaError> {
-		Surface::new(
-			self.clone(),
-			rt_format,
-			va_fourcc,
-			width,
-			height,
-			usage_hint,
-			descriptors,
-		)
+		count: usize,
+	) -> Result<Vec<Surface>, VaError> {
+		Surface::new(self.clone(), rt_format, va_fourcc, width, height, usage_hint, count)
 	}
 
 	/// Creates a `Context` by wrapping around a `vaCreateContext` call.
-	///
-	/// # Arguments
-	///
-	/// * `config` - The configuration for the context
-	/// * `coded_width` - The coded picture width
-	/// * `coded_height` - The coded picture height
-	/// * `surfaces` - Optional hint for the amount of surfaces tied to the context
-	/// * `progressive` - Whether only progressive frame pictures are present in the sequence
-	pub(crate) fn create_context<D: SurfaceMemoryDescriptor>(
+	pub(crate) fn create_context(
 		&self,
 		config: &Config,
 		coded_width: u32,
 		coded_height: u32,
-		surfaces: Option<&Vec<Surface<D>>>,
+		surfaces: Option<&[Surface]>,
 		progressive: bool,
 	) -> Result<Rc<Context>, VaError> {
 		Context::new(self.clone(), config, coded_width, coded_height, surfaces, progressive)
 	}
 
 	/// Creates a `Config` by wrapping around the `vaCreateConfig` call.
-	///
-	/// `attrs` describe the attributes to set for this config. A list of the supported attributes
-	/// for a given profile/entrypoint pair can be retrieved using
-	/// [`Display::get_config_attributes`]. Other attributes will take their default values, and
-	/// `attrs` can be empty in order to obtain a default configuration.
 	pub(crate) fn create_config(
 		&self,
 		attrs: Vec<bindings::VAConfigAttrib>,
@@ -347,45 +265,61 @@ impl Display {
 
 	/// Returns available image formats for this display by wrapping around `vaQueryImageFormats`.
 	pub fn query_image_formats(&self) -> Result<Vec<bindings::VAImageFormat>, VaError> {
-		// Safe because `self` represents a valid VADisplay.
+		// SAFETY: `self` represents a valid initialized `VADisplay`.
 		let max = unsafe { self.api().vaMaxNumImageFormats(self.handle()) };
-		// Safe because `self` represents a valid VADisplay and `query` passes a buffer of `max`.
+		// SAFETY: `self` represents a valid initialized `VADisplay`, and `query` allocates
+		// and passes a zero-initialized writable buffer of `max` entries along with `num`.
 		query(max, |formats, num| unsafe {
 			self.api().vaQueryImageFormats(self.handle(), formats, num)
 		})
 	}
 }
 
-/// Runs a libva `query` that fills a buffer of `max` entries and writes how many it filled,
-/// failing when libva reports a negative maximum or more entries than fit.
-fn query<T>(max: c_int, query: impl FnOnce(*mut T, *mut c_int) -> bindings::VAStatus) -> Result<Vec<T>, VaError> {
-	let invalid = || VaError::status(bindings::VA_STATUS_ERROR_OPERATION_FAILED);
-	let capacity = usize::try_from(max).map_err(|_| invalid())?;
-	let mut list = Vec::with_capacity(capacity);
+/// Runs a libva `query` into a bounded, zero-initialized buffer of `max` entries,
+/// failing when `max` is negative, exceeds [`MAX_QUERY_COUNT`], allocation fails,
+/// or libva reports more entries than fit.
+fn query<T: Default + Clone>(
+	max: c_int,
+	query: impl FnOnce(*mut T, *mut c_int) -> bindings::VAStatus,
+) -> Result<Vec<T>, VaError> {
+	let capacity = usize::try_from(max)
+		.ok()
+		.filter(|&cap| cap <= MAX_QUERY_COUNT)
+		.ok_or_else(|| VaError::status(va_err::OPERATION_FAILED))?;
+	if capacity == 0 {
+		return Ok(Vec::new());
+	}
+	let mut list = Vec::new();
+	list.try_reserve_exact(capacity)
+		.map_err(|_| VaError::status(va_err::ALLOCATION_FAILED))?;
+	list.resize(capacity, T::default());
 	let mut num = max;
 	va_check(query(list.as_mut_ptr(), &mut num))?;
 	let len = usize::try_from(num)
 		.ok()
 		.filter(|&len| len <= capacity)
-		.ok_or_else(invalid)?;
-	// Safe because libva wrote `len` entries, which fit the `capacity` allocated above.
-	unsafe { list.set_len(len) };
+		.ok_or_else(|| VaError::status(va_err::OPERATION_FAILED))?;
+	list.truncate(len);
 	Ok(list)
 }
 
 impl Drop for Inner {
 	fn drop(&mut self) {
-		// Safe because `self` represents a valid VADisplay, and this is the last reference to it.
+		// SAFETY: `self.handle` is a valid `VADisplay`, and this `Drop` runs only once the
+		// last `Arc<Inner>` reference (including all surfaces, configs, and contexts) is gone.
 		unsafe {
 			self.api.vaTerminate(self.handle);
-			// The File will close the DRM fd on drop.
 		}
 	}
 }
 
-// Safe because it only contains a `File` and a `VaApi`, which are Send+Sync, and a VADisplay
-// handle, which is also thread-safe. The Drop handler can also be safely called from any thread.
+// SAFETY: `Inner` contains a `File` and `Arc<dyn VaApi>` (both `Send + Sync`), and libva's
+// `VADisplay` handle is thread-safe for the operations this crate performs; `Drop` runs only
+// once on the last clone.
 unsafe impl Send for Inner {}
+// SAFETY: same as `Send` above. Per `va.h`, libva calls must not be invoked from signal
+// handlers; callers remain responsible for that process-wide invariant. Encode sessions
+// (`Context` and `Encoder`) stay `!Send + !Sync` via `Rc<Context>`.
 unsafe impl Sync for Inner {}
 
 #[cfg(test)]

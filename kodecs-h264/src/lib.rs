@@ -1,8 +1,8 @@
 #![warn(missing_docs)]
+#![forbid(unsafe_code)]
 
 //! H.264 bitstream syntax: NAL units, sequence parameter sets with their VUI and HRD, picture
-//! parameter sets, and slice headers, read and written, a [`Decoder`] for streams up to High
-//! profile, and an [`Encoder`] of Constrained Baseline I and P frames.
+//! parameter sets, and slice headers, read and written.
 //!
 //! Section numbers refer to ITU-T H.264 (08/2024). The parsers take frames and fields (PAFF and
 //! MBAFF), 4:0:0 to 4:4:4, and bit depths up to 14, as timestamp derivation and remuxing need.
@@ -12,22 +12,6 @@
 //! [`Sps::check_decoder_scope`] tells a decoder whether a sequence is progressive 8-bit 4:2:0
 //! within its level. [`SpsMetadata`] reads catalog fields from any SPS, keeping them when its
 //! VUI is damaged.
-//!
-//! The [`Decoder`] takes progressive 8-bit 4:2:0 streams up to High profile and returns
-//! [`Picture`]s in output order. It supports CAVLC and CABAC, I, P, and B slices, weighted
-//! prediction, 8x8 transforms and intra prediction, and scaling matrices. It takes NAL
-//! units whole or in pieces as they arrive, decoding every macroblock each piece completes, and
-//! outputs a picture at its last macroblock when the stream needs no reordering. It decodes the
-//! base layer of an SVC or MVC stream, skipping the extensions' NAL units as the spec has a
-//! decoder without them do.
-//!
-//! The [`Encoder`] writes Constrained Baseline streams at a fixed QP or a target bitrate,
-//! variable or constant, as [`encode::Rate`] picks. The first frame and
-//! requested key frames are IDR pictures. Each P picture predicts from the preceding
-//! [`Encoder::reconstruction`], built with the decoder's prediction, transforms and deblocking.
-//!
-//! The decoder and encoder sit behind the default `decode` and `encode` features; without them
-//! the crate is the syntax alone.
 //!
 //! ```
 //! // libx264's Constrained Baseline SPS for 64x64 pictures at 30 fps.
@@ -43,23 +27,8 @@
 //! # Ok::<(), kodecs_h264::Error>(())
 //! ```
 
-#[cfg(feature = "decode")]
-mod decode;
-#[cfg(all(feature = "encode", not(verus_keep_ghost)))]
-pub mod encode;
-#[cfg(all(any(test, fuzzing), feature = "decode"))]
-#[doc(hidden)]
-pub mod fuzz;
-#[cfg(feature = "internals")]
-pub mod internals;
-#[cfg(test)]
-mod rng;
 mod syntax;
 
-#[cfg(feature = "decode")]
-pub use decode::{Decoder, Decoding, Picture, PlaneRef};
-#[cfg(all(feature = "encode", not(verus_keep_ghost)))]
-pub use encode::Encoder;
 pub use syntax::*;
 
 #[cfg(test)]

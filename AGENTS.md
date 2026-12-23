@@ -1,20 +1,17 @@
-kodecs is a Cargo workspace of media crates that are useful without MoQ; moq-dev/moq depends on them by crates.io version. See `README.md` for the crates.
+# Fork rules
 
-# Commands
+This fork is maintained for the VA-API H.264 encoder. Preserve upstream licences and attribution.
 
-Run recipes inside the Nix dev shell so local tooling matches the merge queue. `nix develop --command just ci` is the queue's whole gate (lint, format, compile, tests, and Verus proofs, which skip off Linux): run it before pushing. `just --list` names the other recipes.
+Before pushing, run the following with the machine's required Cargo serialization and environment:
 
-On Windows, which has no Nix, run `just` from Git Bash with the tools the Nightly `windows` job pins on PATH. The merge queue gates on Linux only, so a Windows `just ci` pass does not replace the Linux one.
+- `cargo fmt --all --check`
+- `cargo clippy --all-targets --all-features --locked -- -D warnings`
+- `RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --all-features --locked`
+- `cargo test --all-targets --all-features --locked`
+- `cargo test --doc --all-features --locked`
+- `cargo check --tests --all-features --locked --target aarch64-unknown-linux-gnu`
+- `cargo check --tests --all-features --locked --target armv7-unknown-linux-gnueabihf`
+- `KODECS_VAAPI_DEVICE=/dev/dri/renderD128 cargo test -p kodecs-vaapi --lib --locked -- --ignored`
+- Run the mock tests under Miri when its nightly component is available.
 
-# Rules
-
-- No crate here depends on a MoQ crate or MoQ concept; code that needs one stays in moq-dev/moq. A crate moq-dev/moq publishes that is itself useful without MoQ, such as `kio`, doesn't count.
-- A change spanning both repositories lands here first. Develop it in moq-dev/moq with a `[patch.crates-io]` override that never lands, then bump the published version there.
-- Tests that need a GPU, `vivid`, or live loopback peers stay `#[ignore = "requires ..."]` (the merge queue runs none) and fail rather than returning early when their prerequisite is missing; when changing FFI, hardware, H.264, or interop code, also run the matching hardware or Nightly recipe from `just --list` when the host has the prerequisite (otherwise note the gap in the PR).
-
-# Upstreams & Downstreams
-
-- **Upstreams**: `kixel-ai/rind`, `kixel-ai/klaw`, `kixel-ai/swole`, and `kixel-ai/quest`.
-- **Downstreams**: `moq-dev/moq` (crates.io) and `kixel-ai/kixel.ai` (private).
-
-Quests: before any work, run `quest context` and follow it, or read https://github.com/kixel-ai/quest/blob/main/docs/context.md where `quest` is not installed, unless this session already holds its rules.
+Document unavailable hardware or tooling and do not represent a skipped check as passing. Every unsafe block must have a `SAFETY:` argument. Never put private network or host information into this public fork.

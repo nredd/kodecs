@@ -5,7 +5,8 @@ use super::*;
 #[test]
 #[cfg_attr(miri, ignore = "calls dlopen, which Miri cannot run")]
 fn a_missing_library_names_itself() {
-	let message = load_with(&OnceLock::new(), "/dev/null/missing-libva-drm.so.2")
+	// SAFETY: the path does not exist, so dlopen cannot run arbitrary library initializers.
+	let message = unsafe { load_with(&OnceLock::new(), "/dev/null/missing-libva-drm.so.2") }
 		.err()
 		.expect("a missing library must fail to load")
 		.to_string();
@@ -19,7 +20,7 @@ fn a_missing_library_names_itself() {
 fn a_missing_symbol_fails_the_load() {
 	// The test binary itself exports none of libva's symbols.
 	let library = libloading::os::unix::Library::this();
-	// Safe because the program's own handle runs no initializers.
+	// SAFETY: the program's own handle runs no initializers.
 	let message = load_error(
 		unsafe { Va::from_library(library) }
 			.err()

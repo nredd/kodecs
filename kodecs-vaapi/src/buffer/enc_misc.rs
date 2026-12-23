@@ -33,9 +33,9 @@ impl<T> MiscEncParamBuffer<T> {
 pub struct EncMiscParameterFrameRate(Box<MiscEncParamBuffer<bindings::VAEncMiscParameterFrameRate>>);
 
 impl EncMiscParameterFrameRate {
-	pub fn new(framerate: u32, temporal_id: u32) -> Self {
+	pub fn new(framerate: u16, temporal_id: u32) -> Self {
 		// libva expects `(denominator << 16) | numerator`, and we set framerate denominator to 1.
-		let framerate = (1 << 16) | (framerate & 0xFFFF);
+		let framerate = (1 << 16) | u32::from(framerate);
 
 		let _bitfield_1 = bindings::_VAEncMiscParameterFrameRate__bindgen_ty_1__bindgen_ty_1::new_bitfield_1(
 			temporal_id,

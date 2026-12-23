@@ -1,4 +1,9 @@
+use std::collections::VecDeque;
+use std::time::Duration;
+
+use crate::bindings::{VASurfaceStatus, VA_STATUS_ERROR_OPERATION_FAILED};
 use crate::mock::{Call, Mock, State};
+use crate::surface::SyncError;
 use crate::{VA_FOURCC_NV12, VA_RT_FORMAT_YUV420};
 
 #[test]
@@ -8,14 +13,7 @@ fn a_failed_surface_destroys_those_made_before_it() {
 		..Default::default()
 	});
 	mock.take_calls();
-	let made = display.create_surfaces(
-		VA_RT_FORMAT_YUV420,
-		Some(VA_FOURCC_NV12),
-		64,
-		64,
-		None,
-		vec![(), (), ()],
-	);
+	let made = display.create_surfaces(VA_RT_FORMAT_YUV420, Some(VA_FOURCC_NV12), 64, 64, None, 3);
 	assert!(made.is_err());
 	let calls = mock.take_calls();
 	let [Call::CreateSurface(id), Call::DestroySurface(destroyed)] = calls[..] else {
@@ -28,7 +26,7 @@ fn a_failed_surface_destroys_those_made_before_it() {
 fn a_surface_keeps_its_display_alive() {
 	let (display, mock) = Mock::open(State::default());
 	let mut surfaces = display
-		.create_surfaces(VA_RT_FORMAT_YUV420, Some(VA_FOURCC_NV12), 64, 64, None, vec![()])
+		.create_surfaces(VA_RT_FORMAT_YUV420, Some(VA_FOURCC_NV12), 64, 64, None, 1)
 		.expect("create a surface");
 	let surface = surfaces.pop().expect("one surface");
 	let id = surface.id();
@@ -45,45 +43,73 @@ fn a_surface_keeps_its_display_alive() {
 	);
 }
 
-/// The driver reads an imported buffer's descriptor through the attribute pointing at it, which
-/// the mock accepts only alongside the DRM PRIME 2 memory type.
 #[test]
-fn an_imported_dmabuf_hands_the_driver_its_descriptor() {
-	use std::os::fd::{AsRawFd, OwnedFd};
+fn sync_with_timeout_waits_for_ready_surface() {
+	let (display, mock) = Mock::open(State {
+		surface_statuses: VecDeque::from([
+			VASurfaceStatus::VASurfaceRendering,
+			VASurfaceStatus::VASurfaceDisplaying,
+			VASurfaceStatus::VASurfaceReady,
+		]),
+		..Default::default()
+	});
+	let surface = display
+		.create_surfaces(VA_RT_FORMAT_YUV420, Some(VA_FOURCC_NV12), 64, 64, None, 1)
+		.expect("create a surface")
+		.pop()
+		.expect("one surface");
+	let id = surface.id();
+	mock.take_calls();
 
-	use crate::dmabuf::{drm, DmaBuf, Plane};
-
-	let (display, mock) = Mock::open(State::default());
-	let fd = OwnedFd::from(std::fs::File::open("/dev/null").expect("open /dev/null"));
-	let raw = fd.as_raw_fd();
-	let buffer = DmaBuf {
-		drm_format: drm::NV12,
-		modifier: 0,
-		width: 64,
-		height: 48,
-		planes: vec![
-			Plane { offset: 0, pitch: 64 },
-			Plane {
-				offset: 64 * 48,
-				pitch: 64,
-			},
-		],
-		fd,
-		color: None,
-	};
-	let surface = buffer.import(&display, None).expect("import the buffer");
-
-	let state = mock.state();
-	let [imported] = &state.imports[..] else {
-		panic!("one descriptor read: {:?}", state.imports);
-	};
+	surface
+		.sync_with_timeout(Some(Duration::from_secs(1)))
+		.expect("transitions to ready");
 	assert_eq!(
-		(imported.fourcc, imported.width, imported.height),
-		(VA_FOURCC_NV12, 64, 48)
+		mock.take_calls(),
+		[
+			Call::QuerySurfaceStatus(id),
+			Call::QuerySurfaceStatus(id),
+			Call::QuerySurfaceStatus(id),
+			Call::SyncSurface(id),
+		]
 	);
-	assert_eq!(imported.objects[0].fd, raw);
-	assert_eq!(imported.layers[0].num_planes, 2);
-	assert_eq!(imported.layers[0].offset[1], 64 * 48);
-	drop(state);
-	drop(surface);
+}
+
+#[test]
+fn sync_with_timeout_times_out_and_handles_skipped_unknown_overflow_or_error() {
+	let (display, mock) = Mock::open(State {
+		surface_statuses: VecDeque::from([VASurfaceStatus::VASurfaceRendering]),
+		..Default::default()
+	});
+	let surface = display
+		.create_surfaces(VA_RT_FORMAT_YUV420, Some(VA_FOURCC_NV12), 64, 64, None, 1)
+		.expect("create a surface")
+		.pop()
+		.expect("one surface");
+	assert!(matches!(
+		surface.sync_with_timeout(Some(Duration::MAX)),
+		Err(SyncError::InvalidTimeout(Duration::MAX))
+	));
+	assert!(matches!(
+		surface.sync_with_timeout(Some(Duration::from_millis(2))),
+		Err(SyncError::Timeout(_))
+	));
+
+	mock.state().surface_statuses = VecDeque::from([VASurfaceStatus::VASurfaceSkipped]);
+	assert!(matches!(
+		surface.sync_with_timeout(Some(Duration::from_secs(1))),
+		Err(SyncError::Skipped)
+	));
+
+	mock.state().surface_statuses = VecDeque::from([0xdead]);
+	assert!(matches!(
+		surface.sync_with_timeout(Some(Duration::from_secs(1))),
+		Err(SyncError::UnknownStatus(0xdead))
+	));
+
+	mock.state().fail_query_status = true;
+	let err = surface
+		.sync_with_timeout(Some(Duration::from_secs(1)))
+		.expect_err("query error");
+	assert!(matches!(err, SyncError::Va(va) if va.va_status() == VA_STATUS_ERROR_OPERATION_FAILED as i32));
 }

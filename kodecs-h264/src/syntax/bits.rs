@@ -226,45 +226,6 @@ impl<'a> BitReader<'a> {
 		Ok(v as u32)
 	}
 
-	/// The next `n` bits, up to 32, as [`read_bits`](Self::read_bits) would return them, without
-	/// consuming them; bits past the stop bit read as zeros, so no code matches them.
-	#[cfg_attr(verus_keep_ghost, verus_spec(
-		requires
-			self.wf(),
-			n <= 32,
-	))]
-	#[cfg(feature = "decode")]
-	pub(crate) fn peek_bits(&self, n: u32) -> u32 {
-		let left = self.end - self.pos;
-		// CAVLC looks ahead 16 bits at any bit offset. Away from the end, three
-		// bytes always cover the code, even when it starts on the last bit.
-		if n == 16 && left >= 24 {
-			let at = self.pos / 8;
-			let window = ((self.data[at] as u32) << 16) | ((self.data[at + 1] as u32) << 8) | self.data[at + 2] as u32;
-			return (window >> (8 - self.pos % 8)) & 0xffff;
-		}
-		let mut v: u32 = 0;
-		let mut i: u32 = 0;
-		#[cfg_attr(verus_keep_ghost, verus_spec(
-			invariant
-				self.wf(),
-				left == self.end - self.pos,
-				i <= n <= 32,
-			decreases n - i,
-		))]
-		while i < n {
-			let bit = if (i as usize) < left {
-				let at = self.pos + i as usize;
-				(self.data[at / 8] >> (7 - at % 8) as u8) & 1
-			} else {
-				0
-			};
-			v = (v << 1) | bit as u32;
-			i += 1;
-		}
-		v
-	}
-
 	/// Reads a flag, `u(1)`.
 	#[cfg_attr(verus_keep_ghost, verus_spec(r =>
 		requires
@@ -453,28 +414,5 @@ pub fn escape(rbsp: &[u8], out: &mut Vec<u8>) {
 	// A final cabac_zero_word must survive Annex B trailing-zero removal (7.4.1).
 	if zeros == 2 {
 		out.push(3);
-	}
-}
-
-#[cfg(all(test, feature = "decode"))]
-#[test]
-fn cavlc_lookahead_at_every_alignment_and_stop_bit() {
-	for end in 0..48 {
-		let mut bytes = [0x97, 0x2e, 0x45, 0xc3, 0xa4, 0x5b];
-		let stop = 0x80 >> (end % 8);
-		bytes[end / 8] = (bytes[end / 8] & !(stop - 1)) | stop;
-		let mut reader = BitReader::rbsp(&bytes[..=end / 8], false).unwrap();
-		for pos in 0..=end {
-			let mut reference = BitReader::rbsp(&bytes[..=end / 8], false).unwrap();
-			reference.skip_bits(pos).unwrap();
-			let expected = (0..16).fold(0u32, |value, _| {
-				(value << 1) | u32::from(reference.read_bit().unwrap_or(false))
-			});
-			assert_eq!(reader.peek_bits(16), expected, "pos={pos}, end={end}");
-			assert_eq!(reader.position(), pos);
-			if pos < end {
-				reader.skip_bits(1).unwrap();
-			}
-		}
 	}
 }

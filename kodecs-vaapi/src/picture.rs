@@ -2,40 +2,24 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-use std::borrow::Borrow;
 use std::marker::PhantomData;
 use std::rc::Rc;
+use std::time::Duration;
+
+use tracing::error;
 
 use crate::buffer::Buffer;
 use crate::context::Context;
 use crate::ffi_int;
-use crate::surface::Surface;
+use crate::surface::{sync_surface, sync_surface_with_timeout, Surface, SyncError};
 use crate::va_check;
-use crate::SurfaceMemoryDescriptor;
 use crate::VaError;
 
-// Use the sealed trait pattern to make sure that new states are not created in caller code. More
-// information about the sealed trait pattern can be found at
-// <https://rust-lang.github.io/api-guidelines/future-proofing.html#sealed-traits-protect-against-downstream-implementations-c-sealed>
 mod private {
 	pub trait Sealed {}
 }
 
-/// A `Picture` will only have valid YUV data after a sequence of operations are performed in a
-/// particular order. This order correspond to the following VA-API calls: `vaBeginPicture`,
-/// `vaRenderPicture`, `vaEndPicture` and `vaSyncSurface`. This trait enforces this ordering by
-/// implementing the Typestate pattern to constrain what operations are available in what particular
-/// states.
-///
-/// The states for the state machine are:
-///
-/// * PictureNew -> PictureBegin
-/// * PictureBegin -> PictureRender
-/// * PictureRender ->PictureEnd
-/// * PictureEnd -> PictureSync
-///
-/// More information about the Typestate pattern can be found at
-/// <http://cliffle.com/blog/rust-typestate/>
+/// Typestate marker enforcing `vaBeginPicture` -> `vaRenderPicture` -> `vaEndPicture` -> sync.
 pub trait PictureState: private::Sealed {}
 
 /// Represents a `Picture` that has just been created.
@@ -58,74 +42,50 @@ pub enum PictureEnd {}
 impl PictureState for PictureEnd {}
 impl private::Sealed for PictureEnd {}
 
-/// Represents a `Picture` after `vaSyncSurface` has been called on the underlying surface.
+/// Represents a `Picture` after surface sync has completed.
 pub enum PictureSync {}
 impl PictureState for PictureSync {}
 impl private::Sealed for PictureSync {}
 
-/// Inner type for [`Picture`], that is, the part that exists in all states.
-struct PictureInner<T> {
-	/// A context associated with this picture.
+struct PictureInner<'a> {
 	context: Rc<Context>,
-	/// Contains the buffers used to decode the data.
 	buffers: Vec<Buffer>,
-	/// Contains the actual decoded data.
-	surface: Rc<T>,
+	surface: &'a Surface,
 }
 
-/// A `Surface` that is being rendered into.
-///
-/// This struct abstracts the decoding flow using `vaBeginPicture`, `vaRenderPicture`,
-/// `vaEndPicture` and `vaSyncSurface` in a type-safe way.
-///
-/// The surface will have valid picture data after all the stages of decoding are called.
-///
-/// The `T` generic parameter must be `Borrow<Surface<_>>`, i.e. it can be [`Surface`] directly or
-/// some other type that contains one.
-///
-/// No constraint on `T` is specified in this declaration because specifying it here would force us
-/// to add the generic argument of [`Surface`] to this type as well, turning it into a type with 3
-/// generics, one of which is redundant. To avoid that we leave `T` unconstrained and instead
-/// constrain the methods that require to act on it as a [`Surface`].
-pub struct Picture<S: PictureState, T> {
-	inner: Box<PictureInner<T>>,
-	phantom: std::marker::PhantomData<S>,
+/// A [`Surface`] being encoded in typestate order.
+pub struct Picture<'a, S: PictureState> {
+	inner: Box<PictureInner<'a>>,
+	phantom: PhantomData<S>,
 }
 
-impl<T> Picture<PictureNew, T> {
-	/// Creates a new Picture. `surface` is the underlying surface that libva will render to.
-	pub fn new<D: SurfaceMemoryDescriptor>(context: Rc<Context>, surface: T) -> Self
-	where
-		T: Borrow<Surface<D>>,
-	{
+impl<'a> Picture<'a, PictureNew> {
+	/// Creates a new picture targeting `surface`.
+	pub fn new(context: Rc<Context>, surface: &'a Surface) -> Self {
 		Self {
 			inner: Box::new(PictureInner {
 				context,
-				buffers: Default::default(),
-				surface: Rc::new(surface),
+				buffers: Vec::new(),
+				surface,
 			}),
-
 			phantom: PhantomData,
 		}
 	}
 
-	/// Add `buffer` to the picture.
+	/// Adds `buffer` to the picture.
 	pub fn add_buffer(&mut self, buffer: Buffer) {
 		self.inner.buffers.push(buffer);
 	}
 
 	/// Wrapper around `vaBeginPicture`.
-	pub fn begin<D: SurfaceMemoryDescriptor>(self) -> Result<Picture<PictureBegin, T>, VaError>
-	where
-		T: Borrow<Surface<D>>,
-	{
-		// Safe because `self.inner.context` represents a valid VAContext and
-		// `self.inner.surface` represents a valid VASurface.
+	pub fn begin(self) -> Result<Picture<'a, PictureBegin>, VaError> {
+		// SAFETY: `self.inner.context` is a valid `VAContext` of its display and
+		// `self.inner.surface` is a valid `VASurface` on the same display.
 		let res = va_check(unsafe {
 			self.inner.context.display().api().vaBeginPicture(
 				self.inner.context.display().handle(),
 				self.inner.context.id(),
-				self.surface().id(),
+				self.inner.surface.id(),
 			)
 		});
 
@@ -136,32 +96,62 @@ impl<T> Picture<PictureNew, T> {
 	}
 }
 
-impl<T> Picture<PictureBegin, T> {
+impl<'a> Picture<'a, PictureBegin> {
 	/// Wrapper around `vaRenderPicture`.
-	pub fn render(self) -> Result<Picture<PictureRender, T>, VaError> {
-		// Safe because `self.inner.context` represents a valid `VAContext` and `self.inner.surface`
-		// represents a valid `VASurface`. `buffers` point to a Rust struct and the vector length is
-		// passed to the C function, so it is impossible to write past the end of the vector's
-		// storage by mistake.
-		va_check(unsafe {
+	///
+	/// On failure, returns the error along with `self` so the caller can attempt a
+	/// best-effort `vaEndPicture` before tearing down the context.
+	pub fn render(self) -> Result<Picture<'a, PictureRender>, (VaError, Self)> {
+		let mut ids = Buffer::as_id_vec(&self.inner.buffers);
+		let count = match ffi_int(ids.len()) {
+			Ok(count) => count,
+			Err(err) => return Err((err, self)),
+		};
+		let ids_ptr = if ids.is_empty() {
+			std::ptr::null_mut()
+		} else {
+			ids.as_mut_ptr()
+		};
+		// SAFETY: `self.inner.context` is a valid `VAContext`, and `ids_ptr` is null when
+		// `count == 0` or valid for `count` IDs.
+		let res = va_check(unsafe {
 			self.inner.context.display().api().vaRenderPicture(
 				self.inner.context.display().handle(),
 				self.inner.context.id(),
-				Buffer::as_id_vec(&self.inner.buffers).as_mut_ptr(),
-				ffi_int(self.inner.buffers.len())?,
+				ids_ptr,
+				count,
 			)
-		})
-		.map(|()| Picture {
-			inner: self.inner,
-			phantom: PhantomData,
-		})
+		});
+		match res {
+			Ok(()) => Ok(Picture {
+				inner: self.inner,
+				phantom: PhantomData,
+			}),
+			Err(err) => Err((err, self)),
+		}
+	}
+
+	/// Performs a best-effort `vaEndPicture` after `vaRenderPicture` failed so a
+	/// subsequent `vaDestroyContext` does not tear down an in-flight picture.
+	pub(crate) fn abort_end(self) {
+		// SAFETY: `self.inner.context` is a valid `VAContext` with a picture begun.
+		let status = va_check(unsafe {
+			self.inner
+				.context
+				.display()
+				.api()
+				.vaEndPicture(self.inner.context.display().handle(), self.inner.context.id())
+		});
+		if let Err(e) = status {
+			error!("best-effort vaEndPicture after render failure failed: {e}");
+		}
 	}
 }
 
-impl<T> Picture<PictureRender, T> {
+impl<'a> Picture<'a, PictureRender> {
 	/// Wrapper around `vaEndPicture`.
-	pub fn end(self) -> Result<Picture<PictureEnd, T>, VaError> {
-		// Safe because `self.inner.context` represents a valid `VAContext`.
+	pub fn end(self) -> Result<Picture<'a, PictureEnd>, VaError> {
+		// SAFETY: `self.inner.context` is a valid `VAContext` with a picture begun and rendered.
 		va_check(unsafe {
 			self.inner
 				.context
@@ -176,40 +166,25 @@ impl<T> Picture<PictureRender, T> {
 	}
 }
 
-impl<T> Picture<PictureEnd, T> {
-	/// Syncs the picture, ensuring that all pending operations are complete when this call returns.
-	pub fn sync<D: SurfaceMemoryDescriptor>(self) -> Result<Picture<PictureSync, T>, (VaError, Self)>
-	where
-		T: Borrow<Surface<D>>,
-	{
-		let res = self.surface().sync();
-
-		match res {
+impl<'a> Picture<'a, PictureEnd> {
+	/// Syncs the picture with an optional timeout, ensuring all pending operations
+	/// are complete when this call returns.
+	pub(crate) fn sync_with_timeout(
+		self,
+		timeout: Option<Duration>,
+	) -> Result<Picture<'a, PictureSync>, (SyncError, Self)> {
+		let display = self.inner.surface.display();
+		let id = self.inner.surface.id();
+		let result = match timeout {
+			None => sync_surface(display, id).map_err(SyncError::Va),
+			Some(timeout) => sync_surface_with_timeout(display, id, timeout),
+		};
+		match result {
 			Ok(()) => Ok(Picture {
 				inner: self.inner,
 				phantom: PhantomData,
 			}),
 			Err(e) => Err((e, self)),
 		}
-	}
-}
-
-impl<S: PictureState, T> Picture<S, T> {
-	/// Returns a reference to the underlying `Surface`.
-	///
-	/// If you are interested in obtaining the container of the `Surface`, use `as_ref()` instead.
-	/// This is a convenience method to avoid having to call `borrow()` every time the surface is
-	/// needed.
-	pub fn surface<D: SurfaceMemoryDescriptor>(&self) -> &Surface<D>
-	where
-		T: Borrow<Surface<D>>,
-	{
-		self.as_ref().borrow()
-	}
-}
-
-impl<S: PictureState, T> AsRef<T> for Picture<S, T> {
-	fn as_ref(&self) -> &T {
-		(*self.inner.surface).borrow()
 	}
 }
