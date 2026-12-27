@@ -1,7 +1,7 @@
 [package]
-name = "kodecs-h264"
+name = "tethercam-kodecs-h264"
 version = "0.5.3"
-description = "H.264 bitstream parsing and writing"
+description = "H.264 bitstream parsing and writing (tethercam fork of kodecs-h264)"
 authors = ["Luke Curley <kixelated@gmail.com>"]
 readme = "README.md"
 keywords = ["h264", "avc", "bitstream", "parser", "sps"]
@@ -10,6 +10,9 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
+
+[lib]
+name = "kodecs_h264"
 
 [dependencies]
 thiserror = "2"
