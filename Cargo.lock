@@ -21,25 +21,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
 
 [[package]]
-name = "kodecs-h264"
-version = "0.5.3"
-dependencies = [
- "thiserror",
-]
-
-[[package]]
-name = "kodecs-vaapi"
-version = "0.6.1"
-dependencies = [
- "anyhow",
- "bitflags",
- "kodecs-h264",
- "libloading",
- "thiserror",
- "tracing",
-]
-
-[[package]]
 name = "libloading"
 version = "0.9.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -82,6 +63,25 @@ dependencies = [
  "proc-macro2",
  "quote",
  "unicode-ident",
+]
+
+[[package]]
+name = "tethercam-kodecs-h264"
+version = "0.5.3"
+dependencies = [
+ "thiserror",
+]
+
+[[package]]
+name = "tethercam-kodecs-vaapi"
+version = "0.6.1"
+dependencies = [
+ "anyhow",
+ "bitflags",
+ "libloading",
+ "tethercam-kodecs-h264",
+ "thiserror",
+ "tracing",
 ]
 
 [[package]]

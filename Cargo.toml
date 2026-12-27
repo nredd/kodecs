@@ -21,4 +21,4 @@ unexpected_cfgs = { level = "warn", check-cfg = ["cfg(verus_keep_ghost)"] }
 unsafe_op_in_unsafe_fn = "deny"
 
 [profile.dev.package]
-kodecs-h264.opt-level = 3
+tethercam-kodecs-h264.opt-level = 3
